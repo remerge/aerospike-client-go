@@ -69,8 +69,8 @@ var _ = gg.Describe("Scan operations", func() {
 				gm.Expect(rec.Bins[bin1.Name]).To(gm.Equal(bin1.Value.GetObject()))
 				gm.Expect(rec.Bins[bin2.Name]).To(gm.Equal(bin2.Value.GetObject()))
 
-				gm.Expect(rec.Bins[bin3.Name]).To(gm.Equal(map[interface{}]interface{}{"1": 1, "2": 2}))
-				gm.Expect(rec.Bins[bin4.Name]).To(gm.Equal([]interface{}{1, 2, 3}))
+				gm.Expect(rec.Bins[bin3.Name]).To(gm.Equal(map[any]any{"1": 1, "2": 2}))
+				gm.Expect(rec.Bins[bin4.Name]).To(gm.Equal([]any{1, 2, 3}))
 
 				delete(keys, string(rec.Key.Digest()))
 			}
@@ -110,8 +110,8 @@ var _ = gg.Describe("Scan operations", func() {
 				gm.Expect(rec.Bins[bin1.Name]).To(gm.Equal(bin1.Value.GetObject()))
 				gm.Expect(rec.Bins[bin2.Name]).To(gm.Equal(bin2.Value.GetObject()))
 
-				gm.Expect(rec.Bins[bin3.Name]).To(gm.Equal(map[interface{}]interface{}{"1": 1, "2": 2}))
-				gm.Expect(rec.Bins[bin4.Name]).To(gm.Equal([]interface{}{1, 2, 3}))
+				gm.Expect(rec.Bins[bin3.Name]).To(gm.Equal(map[any]any{"1": 1, "2": 2}))
+				gm.Expect(rec.Bins[bin4.Name]).To(gm.Equal([]any{1, 2, 3}))
 
 				delete(keys, string(rec.Key.Digest()))
 			}
@@ -592,5 +592,42 @@ var _ = gg.Describe("Scan operations", func() {
 		gm.Expect(err).To(gm.HaveOccurred())
 		gm.Expect(errors.Is(err, &as.AerospikeError{ResultCode: ast.PARAMETER_ERROR})).To(gm.BeTrue())
 		gm.Expect(err.Error()).To(gm.ContainSubstring("Partition ids is empty"))
+	})
+})
+
+// A node that has opened its service port but not finished its first partition
+// balance answers scans with PARTITION_UNAVAILABLE and no flags. These specs
+// replay such replies into the scan command. No server needed.
+var _ = gg.Describe("Scan PARTITION_UNAVAILABLE reply", func() {
+
+	const partitionID = 7
+
+	gg.It("raises PARTITION_UNAVAILABLE for a reply without PARTITION_DONE instead of a record", func() {
+		outcome := as.ReplayScanReplies(partitionID, as.QueryReplyWire(ast.PARTITION_UNAVAILABLE, false, false, 0))
+
+		gm.Expect(outcome.Err).To(gm.HaveOccurred())
+		gm.Expect(outcome.Err.Matches(ast.PARTITION_UNAVAILABLE)).To(gm.BeTrue(), outcome.Err.Error())
+		gm.Expect(outcome.Records).To(gm.BeZero())
+		gm.Expect(outcome.PartsUnavailable).To(gm.BeZero())
+	})
+
+	gg.It("marks the partition for retry on a reply with PARTITION_DONE", func() {
+		outcome := as.ReplayScanReplies(partitionID,
+			as.QueryReplyWire(ast.PARTITION_UNAVAILABLE, false, true, partitionID),
+			as.QueryReplyWire(0, true, false, 0),
+		)
+
+		gm.Expect(outcome.Err).ToNot(gm.HaveOccurred())
+		gm.Expect(outcome.Records).To(gm.BeZero())
+		gm.Expect(outcome.PartsUnavailable).To(gm.Equal(1))
+		gm.Expect(outcome.PartitionRetry).To(gm.BeTrue())
+	})
+
+	gg.It("raises PARTITION_UNAVAILABLE for a reply with INFO3_LAST instead of ending the stream silently", func() {
+		outcome := as.ReplayScanReplies(partitionID, as.QueryReplyWire(ast.PARTITION_UNAVAILABLE, true, false, 0))
+
+		gm.Expect(outcome.Err).To(gm.HaveOccurred())
+		gm.Expect(outcome.Err.Matches(ast.PARTITION_UNAVAILABLE)).To(gm.BeTrue(), outcome.Err.Error())
+		gm.Expect(outcome.Records).To(gm.BeZero())
 	})
 })

@@ -103,11 +103,12 @@ func (cmd *batchCommandUDF) parseRecordResults(ifc command, receiveSize int) (bo
 		if err != nil {
 			return false, err
 		}
+		cmd.applyErrorDetail(cmd.records[batchIndex])
 
 		// Aggregate metrics
 		metricsEnabled := cmd.node.cluster.metricsEnabled.Load()
 		if metricsEnabled {
-			cmd.node.stats.updateOrInsert(ifc, resultCode)
+			cmd.node.stats.updateOrInsert(cmd.getNamespace(), cmd.getNamespaces(), cmd.commandType(), resultCode)
 		}
 
 		// The only valid server return codes are "ok" and "not found" and "filtered out".
@@ -120,7 +121,7 @@ func (cmd *batchCommandUDF) parseRecordResults(ifc command, receiveSize int) (bo
 			}
 
 			if resultCode != types.KEY_NOT_FOUND_ERROR && resultCode != types.FILTERED_OUT {
-				return false, newCustomNodeError(cmd.node, resultCode)
+				return false, cmd.capturedServerError(resultCode)
 			}
 		}
 
@@ -194,13 +195,17 @@ func (cmd *batchCommandUDF) isRead() bool {
 }
 
 func (cmd *batchCommandUDF) executeSingle(client *Client) Error {
-	for i, key := range cmd.keys {
+	for _, offset := range cmd.batch.offsets {
+		key := cmd.keys[offset]
 		policy := cmd.batchUDFPolicy.toWritePolicy(cmd.policy, client.dynConfig)
+		// Honor sendKey from BOTH the parent BatchPolicy and the per-record policy.
+		// toWritePolicy carries only the per-record value, so OR in the parent's sendKey here.
+		policy.SendKey = cmd.policy.SendKey || (cmd.batchUDFPolicy != nil && cmd.batchUDFPolicy.SendKey)
 		policy.RespondPerEachOp = true
 		res, err := client.execute(policy, key, cmd.packageName, cmd.functionName, cmd.args...)
-		cmd.records[i].setRecord(res)
+		cmd.records[offset].setRecord(res)
 		if err != nil {
-			cmd.records[i].setRawError(err)
+			cmd.records[offset].setRawError(err)
 
 			// Key not found is NOT an error for batch requests
 			if err.resultCode() == types.KEY_NOT_FOUND_ERROR {
@@ -212,20 +217,41 @@ func (cmd *batchCommandUDF) executeSingle(client *Client) Error {
 				continue
 			}
 
-			if cmd.policy.AllowPartialResults {
-				continue
+			if shouldAbortBatchCommand(err) {
+				return err
 			}
-			return err
+			continue
 		}
 	}
 	return nil
 }
 
 func (cmd *batchCommandUDF) Execute() Error {
-	if len(cmd.keys) == 1 {
+	if len(cmd.batch.offsets) == 1 {
 		return cmd.executeSingle(cmd.client)
 	}
-	return cmd.execute(cmd)
+	err := cmd.execute(cmd)
+	if err != nil && err.IsInDoubt() {
+		cmd.setInDoubt(cmd)
+	}
+	return err
+}
+
+// inDoubt marks every record on this write subcommand that was left without a
+// server response (NO_RESPONSE) as in-doubt. On a timeout the UDF may have been
+// applied on the server even though the client never received the result.
+func (cmd *batchCommandUDF) inDoubt() {
+	if !cmd.attr.hasWrite {
+		return
+	}
+
+	for _, offset := range cmd.batch.offsets {
+		record := cmd.records[offset]
+
+		if record.ResultCode == types.NO_RESPONSE {
+			record.InDoubt = true
+		}
+	}
 }
 
 func (cmd *batchCommandUDF) generateBatchNodes(cluster *Cluster) ([]*batchNode, Error) {

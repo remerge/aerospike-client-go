@@ -956,6 +956,8 @@ func (clnt *Client) BatchDelete(policy *BatchPolicy, deletePolicy *BatchDeletePo
 
 	attr := &batchAttr{}
 	attr.setBatchDelete(deletePolicy)
+	// Union the parent BatchPolicy sendKey — setBatchDelete only reads the per-record policy.
+	attr.sendKey = attr.sendKey || policy.SendKey
 
 	// same array can be used without synchronization;
 	// when a key exists, the corresponding index will be set to record
@@ -966,7 +968,7 @@ func (clnt *Client) BatchDelete(policy *BatchPolicy, deletePolicy *BatchDeletePo
 
 	batchNodes, err := newBatchNodeList(clnt.cluster, policy, keys, records, true)
 	if err != nil {
-		return nil, err
+		return records, err
 	}
 
 	cmd := newBatchCommandDelete(clnt, nil, policy, deletePolicy, keys, records, attr)
@@ -1023,6 +1025,8 @@ func (clnt *Client) BatchExecute(policy *BatchPolicy, udfPolicy *BatchUDFPolicy,
 
 	attr := &batchAttr{}
 	attr.setBatchUDF(udfPolicy)
+	// Union the parent BatchPolicy sendKey — setBatchUDF only reads the per-record policy.
+	attr.sendKey = attr.sendKey || policy.SendKey
 
 	// same array can be used without synchronization;
 	// when a key exists, the corresponding index will be set to record
@@ -1033,7 +1037,7 @@ func (clnt *Client) BatchExecute(policy *BatchPolicy, udfPolicy *BatchUDFPolicy,
 
 	batchNodes, err := newBatchNodeList(clnt.cluster, policy, keys, records, attr.hasWrite)
 	if err != nil {
-		return nil, err
+		return records, err
 	}
 
 	cmd := newBatchCommandUDF(clnt, nil, policy, udfPolicy, keys, packageName, functionName, args, records, attr)
@@ -1631,6 +1635,8 @@ func (clnt *Client) Commit(txn *Txn) (CommitStatus, Error) {
 		}
 		return tr.Commit(&clnt.getUsableTxnRollPolicy(nil).BatchPolicy)
 	case TxnStateVerified:
+		fallthrough
+	case TxnStateCommitFailed:
 		return tr.Commit(&clnt.getUsableTxnRollPolicy(nil).BatchPolicy)
 	case TxnStateCommitted:
 		return CommitStatusAlreadyCommitted, nil
@@ -1640,6 +1646,9 @@ func (clnt *Client) Commit(txn *Txn) (CommitStatus, Error) {
 }
 
 // Abort and rollback the given multi-record transaction.
+//
+// Abort is not allowed after an in-doubt mark-roll-forward failure
+// the server may still roll the transaction forward.
 //
 // Requires server version 8.0+
 func (clnt *Client) Abort(txn *Txn) (AbortStatus, Error) {
@@ -1651,6 +1660,8 @@ func (clnt *Client) Abort(txn *Txn) (AbortStatus, Error) {
 		fallthrough
 	case TxnStateVerified:
 		return tr.Abort(&clnt.getUsableTxnRollPolicy(nil).BatchPolicy)
+	case TxnStateCommitFailed:
+		return AbortStatusCommitFailed, newError(types.TXN_FAILED, "Transaction commit failed. Abort is not allowed.")
 	case TxnStateCommitted:
 		return AbortStatusAlreadyCommitted, newError(types.TXN_ALREADY_COMMITTED, "Transaction already committed")
 	case TxnStateAborted:
@@ -1719,6 +1730,24 @@ func (clnt *Client) CreateIndexWithExpression(
 	return clnt.createIndex(policy, namespace, setName, indexName, "", indexType, indexCollectionType, expression)
 }
 
+// CreateSetIndex creates a set index for the given namespace and set.
+// A set index is a secondary index specialized for record presence per set;
+// no bin, type, context, or expression parameters are used.
+// This asynchronous server call will return before the command is complete.
+// The user can optionally wait for command completion by using the returned
+// IndexTask instance.
+// Requires server version 8.1.2+.
+// If the policy is nil, the default relevant policy will be used.
+func (clnt *Client) CreateSetIndex(
+	policy *WritePolicy,
+	namespace string,
+	setName string,
+	indexName string,
+) (*IndexTask, Error) {
+	policy = clnt.getUsableWritePolicy(policy)
+	return clnt.createIndex(policy, namespace, setName, indexName, "", "", ICT_SET, nil)
+}
+
 // createIndex is a helper function to create a secondary index used by other CreateIndex external methods.
 func (clnt *Client) createIndex(policy *WritePolicy,
 	namespace string,
@@ -1754,56 +1783,60 @@ func (clnt *Client) createIndex(policy *WritePolicy,
 	strCmd.WriteString(";indexname=")
 	strCmd.WriteString(indexName)
 
-	var bufEx *bufferEx
-	if len(ctx) > 0 {
-		sz, err := cdtContextList(ctx).packArray(nil)
-		if err != nil {
-			return nil, err
-		}
-
-		bufEx = newBuffer(sz)
-
-		_, err = cdtContextList(ctx).packArray(bufEx)
-		if err != nil {
-			return nil, err
-		}
-
-		strCmd.WriteString(";context=")
-		s := base64.StdEncoding.EncodeToString(bufEx.Bytes())
-		strCmd.WriteString(s)
-	}
-
-	if expression != nil {
-		if size, err := expression.size(); err == nil && size > 0 {
-			b64, err := expression.Base64()
+	if indexCollectionType == ICT_SET {
+		strCmd.WriteString(";indextype=set")
+	} else {
+		var bufEx *bufferEx
+		if len(ctx) > 0 {
+			sz, err := cdtContextList(ctx).packArray(nil)
 			if err != nil {
 				return nil, err
 			}
-			strCmd.WriteString(";exp=")
-			strCmd.WriteString(b64)
+
+			bufEx = newBuffer(sz)
+
+			_, err = cdtContextList(ctx).packArray(bufEx)
+			if err != nil {
+				return nil, err
+			}
+
+			strCmd.WriteString(";context=")
+			s := base64.StdEncoding.EncodeToString(bufEx.Bytes())
+			strCmd.WriteString(s)
 		}
-	}
 
-	if indexCollectionType != ICT_DEFAULT {
-		strCmd.WriteString(";indextype=")
-		strCmd.WriteString(ictToString(indexCollectionType))
-	}
+		if expression != nil {
+			if size, err := expression.size(); err == nil && size > 0 {
+				b64, err := expression.Base64()
+				if err != nil {
+					return nil, err
+				}
+				strCmd.WriteString(";exp=")
+				strCmd.WriteString(b64)
+			}
+		}
 
-	if binName != "" {
-		if serverVersion.IsGreaterOrEqual(internal.ServerVersion_8_1) {
-			strCmd.WriteString(";bin=")
-			strCmd.WriteString(binName)
-			strCmd.WriteString(";type=")
+		if indexCollectionType != ICT_DEFAULT {
+			strCmd.WriteString(";indextype=")
+			strCmd.WriteString(ictToString(indexCollectionType))
+		}
+
+		if binName != "" {
+			if serverVersion.IsGreaterOrEqual(internal.ServerVersion_8_1) {
+				strCmd.WriteString(";bin=")
+				strCmd.WriteString(binName)
+				strCmd.WriteString(";type=")
+			} else {
+				strCmd.WriteString(";indexdata=")
+				strCmd.WriteString(binName)
+				strCmd.WriteString(",")
+			}
 		} else {
-			strCmd.WriteString(";indexdata=")
-			strCmd.WriteString(binName)
-			strCmd.WriteString(",")
+			strCmd.WriteString(";type=")
 		}
-	} else {
-		strCmd.WriteString(";type=")
-	}
 
-	strCmd.WriteString(string(indexType))
+		strCmd.WriteString(string(indexType))
+	}
 	// Send index command to one node. That node will distribute the command to other nodes.
 	responseMap, err := clnt.sendInfoCommand(node, policy.TotalTimeout, strCmd.String())
 	if err != nil {
@@ -1813,7 +1846,8 @@ func (clnt *Client) createIndex(policy *WritePolicy,
 	response := responseMap[strCmd.String()]
 	if strings.EqualFold(response, "OK") {
 		// Return task that could optionally be polled for completion.
-		return NewIndexTask(clnt.cluster, namespace, indexName), nil
+		timeout := policy.SocketTimeout
+		return newIndexTaskWithTimeout(clnt.cluster, namespace, indexName, timeout), nil
 	}
 
 	return nil, parseInfoErrorCode(response)
@@ -1862,7 +1896,8 @@ func (clnt *Client) DropIndex(
 
 	if strings.EqualFold(response, "OK") {
 		// Return task that could optionally be polled for completion.
-		task := NewDropIndexTask(clnt.cluster, namespace, indexName)
+		timeout := policy.SocketTimeout
+		task := newDropIndexTaskWithTimeout(clnt.cluster, namespace, indexName, timeout)
 		return <-task.OnComplete()
 	}
 
@@ -1996,10 +2031,6 @@ func (clnt *Client) DropUser(policy *AdminPolicy, user string) Error {
 // ChangePassword changes a user's password. Clear-text password will be hashed using bcrypt before sending to server.
 func (clnt *Client) ChangePassword(policy *AdminPolicy, user string, password string) Error {
 	policy = clnt.getUsableAdminPolicy(policy)
-
-	if clnt.cluster.user == "" {
-		return ErrInvalidUser.err()
-	}
 
 	hash, err := hashPassword(password)
 	if err != nil {

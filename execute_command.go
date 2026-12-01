@@ -69,22 +69,18 @@ func (cmd *executeCommand) parseResult(ifc command, conn *Connection) Error {
 	// Aggregate metrics
 	metricsEnabled := cmd.node.cluster.metricsEnabled.Load()
 	if metricsEnabled {
-		cmd.node.stats.updateOrInsert(ifc, rp.resultCode)
+		cmd.node.stats.updateOrInsert(cmd.getNamespace(), cmd.getNamespaces(), cmd.commandType(), rp.resultCode)
 	}
 
 	if rp.resultCode != 0 {
-		if rp.resultCode == types.KEY_NOT_FOUND_ERROR {
-			return ErrKeyNotFound.err()
-		} else if rp.resultCode == types.FILTERED_OUT {
-			return ErrFilteredOut.err()
-		} else if rp.resultCode == types.UDF_BAD_RESPONSE {
+		if rp.resultCode == types.UDF_BAD_RESPONSE {
 			cmd.record, _ = rp.parseRecord(cmd.key, false)
 			err := cmd.handleUdfError(rp.resultCode)
 			logger.Logger.Debug("UDF execution error: %s", err.Error())
 			return err
 		}
 
-		return newError(rp.resultCode)
+		return newServerError(rp.resultCode, rp.serverMessage, rp.serverSubcode, rp.expTrace)
 	}
 
 	if rp.opCount == 0 {
@@ -111,9 +107,9 @@ func (cmd *executeCommand) commandType() commandType {
 
 func (cmd *executeCommand) handleUdfError(resultCode types.ResultCode) Error {
 	if ret, exists := cmd.record.Bins["FAILURE"]; exists {
-		return newError(resultCode, ret.(string))
+		return newServerError(resultCode, ret.(string), types.SubCodeNone, nil)
 	}
-	return newError(resultCode)
+	return newServerError(resultCode, "", types.SubCodeNone, nil)
 }
 
 func (cmd *executeCommand) GetRecord() *Record {

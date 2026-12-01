@@ -59,7 +59,7 @@ func (cmd *deleteCommand) parseResult(ifc command, conn *Connection) Error {
 	// Aggregate metrics
 	metricsEnabled := cmd.node.cluster.metricsEnabled.Load()
 	if metricsEnabled {
-		cmd.node.stats.updateOrInsert(ifc, resultCode)
+		cmd.node.stats.updateOrInsert(cmd.getNamespace(), cmd.getNamespaces(), cmd.commandType(), resultCode)
 	}
 
 	switch types.ResultCode(resultCode) {
@@ -69,9 +69,9 @@ func (cmd *deleteCommand) parseResult(ifc command, conn *Connection) Error {
 		cmd.existed = false
 	case types.FILTERED_OUT:
 		cmd.existed = true
-		return ErrFilteredOut.err()
+		return newServerError(types.FILTERED_OUT, cmd.serverMessage, cmd.serverSubcode, cmd.serverExpTrace)
 	default:
-		return newError(types.ResultCode(resultCode))
+		return newServerError(types.ResultCode(resultCode), cmd.serverMessage, cmd.serverSubcode, cmd.serverExpTrace)
 	}
 
 	return nil
