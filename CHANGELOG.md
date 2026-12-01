@@ -1,39 +1,152 @@
 # Change History
 
+## November 30 2026: v8.10.0
+
+- Fixes
+  - [CLIENT-6025] Fixed where batch writes marked records as in doubt when nothing was written.
+  - [CLIENT-6017] Fixed where object Query/Scan hung when a second error was sent on the Errors() channel.
+  - [CLIENT-6016] Fixed where object Query/Scan APIs dropped the executor's final error (max retries or timeout) and returned partial results with no error.
+  - [CLIENT-6015] Fixed where Query reported errors from retried attempts even when a later retry completed every partition.
+  - [CLIENT-6010] Fixed where a panic during command encoding leaked a pooled connection.
+  - [CLIENT-6007] Fixed where a query returned a bogus empty record and stalled until SocketTimeout on a PARTITION_UNAVAILABLE reply without PARTITION_DONE.
+  - [CLIENT-5896] Fixed where connections the server closed or reset while pooled were handed to commands and used up retries.
+  - [CLIENT-5872] Fixed where BatchGetComplex ignored a row's BatchReadPolicy when the row was the only one sent to its node.
+  - [CLIENT-5863] Fixed where uint64 values and unencodable bin values panicked in Put, NewBin, keys, filters and CDT ops; they now return an error.
+  - [CLIENT-5833] Fixed where the circuit breaker never tripped because validateErrorCount() reset the node error count on every command.
+  - [CLIENT-5774] Fixed where NewClientWithPolicyAndHost leaked node connections when the initial cluster tend timed out.
+  - [CLIENT-5768] Fixed where a hung socket close stalled cluster tend and the connection pool.
+  - [CLIENT-5762] Fixed where Client.Stats() error, retry and recovered-connection counters stayed at 0 when metrics were disabled.
+  - [CLIENT-5703] Reject invalid selectByPath / modifyByPath flags on the expression path.
+  - [CLIENT-5587] Fixed where salvageConn corrupted a pooled connection, causing silent wrong reads.
+  - [CLIENT-5514] Fixed where a connection buffer was returned to the shared pool while still in use when UseCompression was enabled.
+
+- Improvements
+  - [CLIENT-5591] Added FIPS validation to the CI build.
+
+## September 21 2026: v8.9.0
+
+- Notes
+  - v8.8.0 has been retracted. `TxnStateCommitFailed` was added in the middle of the `TxnState` enum, which changed the values of `TxnStateCommitted` and `TxnStateAborted`. [CLIENT-5260] restores the original values. Upgrade from v8.7.0 or earlier directly to v8.9.0.
+
+- New Features
+  - [CLIENT-5361] Exposed the CREATE_ONLY and UPDATE_ONLY string write flags.
+  - [CLIENT-5343] Exposed bit_b64_encode (BITS read op 55).
+  - [CLIENT-5334] Exposed string_list_join (CDT list read op 28).
+  - [CLIENT-5116] Added ExpFromAEL to build an expression from AEL text.
+  - [CLIENT-4975] Implemented extended error handling with error sub-codes.
+  - [CLIENT-4822] Implemented String Operations.
+
+- Fixes
+  - [CLIENT-5485] Fixed where Go and Java diverged on mark-roll-forward handling of MRT_COMMITTED.
+  - [CLIENT-5442] Fixed where regex_replace dropped the StringPolicy write flags on both the operate and expression paths.
+  - [CLIENT-5418] Added the missing OPNOT sub-code 12 (STRING_REGEX_LIMIT_EXCEEDED) to the sub-code table.
+  - [CLIENT-5411] Fixed where server row errors were not kept on BatchRecord in the executeSingle path.
+  - [CLIENT-5353] Restored the 1-argument snip(start) builders removed by CLIENT-5145.
+  - [CLIENT-5308] Fixed the string CTX wire shape to nest the inner operation.
+  - [CLIENT-5260] Aligned TxnState/COMMIT_FAILED enum ordering with the C client.
+  - [CLIENT-5198] Fixed a parsing error for large compressed records on single read operations.
+  - [CLIENT-5183] Reject negative selectByPath / modifyByPath flags instead of masking them into a valid operation.
+
+- Improvements
+  - [CLIENT-5446] Fixed integration-suite test defects: stale unordered-map fault assertion, stale string-exp argument order, and a TTL off-by-one flake.
+  - [CLIENT-5415] Corrected string operation docs to cite PARAMETER for conversion failures and to include bool in toString.
+  - [CLIENT-5269] Corrected isNumeric FLOAT filter docs and added FLOAT-filter test coverage.
+  - [CLIENT-5267] Hardened the dynamic config sendKey test for multi-node clusters and un-skipped it.
+  - [CLIENT-5261] Migrated the operate_string example into the example registry model.
+  - [CLIENT-4750] Implemented the new examples execution framework and migrated the existing examples.
+
+## July 29 2026: v8.8.0
+
+- Fixes
+  - [CLIENT-5133] Fixed where ClientPolicy.IpMap address translation was no longer applied during peer discovery.
+  - [CLIENT-5040] Fixed where ExpListAppendItems with a Map element throws PARAMETER_ERROR.
+  - [CLIENT-5000] Fixed where batch writes did not set per-record inDoubt on timeout (NO_RESPONSE).
+  - [CLIENT-4988] Fixed regression where empty bin names were not allowed.
+  - [CLIENT-4959] Prevent transaction abort.
+  - [CLIENT-4940] Changed sendkey policy resolution to union of all send-key settings.
+  - [CLIENT-4753] Fixed where CTX.mapKeysIn typed overloads diverge from CDT map-key spec.
+  - [CLIENT-4632] Fixed where executeSingle iterates all records instead of node-assigned offsets.
+
+- Improvements
+  - [CLIENT-4390] Create index uses "integer" instead of "numeric" starting with Aerospike server >= 8.2.0.
+  - [CLIENT-4590] Updated Go client CI to leverage shared-workflows.
+
+## April 14 2026: v8.7.0
+
+- New Features
+  - [CLIENT-4432] Implemented enhanced expression API of server 8.1.2.
+  - [CLIENT-3998] Added Ops Projection.
+
+- Fixes
+  - [CLIENT-4585] Fixed garbled roles when exactly one privilege is provided.
+  - [CLIENT-4400] ExpModifyByPath uses wrong flag type SelectFlag instead of ModifyFlag.
+  - [CLIENT-4308] Fixed where CDT containing HLL value cannot be loaded properly.
+  - [CLIENT-4301] Added missing ExpHLLLoopVar functions.
+  - [CLIENT-4564] Fixed where batch executeSingle ignores errors when AllowPartialResults is true.
+
+- Improvements
+  - [CLIENT-3885] Add a guardrail to prevent expiration from being set with read-only operate.
+  - [CLIENT-4386] (CDT) Prevent Modify_Apply from being exposed.
+  - [CLIENT-4315] Support creating Set Indexes with sindex-admin role.
+  - [CLIENT-4592] Update andFilter docs for not supported andFilter calls.
+
+## February 11 2025: v8.6.0
+
+- **Fixes**
+  - [CLIENT-3954] Fixed where instantiate DynConfig.logUpdate could cause nil pointer dereference.
+  - [CLIENT-3964] Fixed failing `must Register a UDF` when running against AES 6.4.0 and older.
+  - [CLIENT-4016] Fixed where BatchDelete panics in goroutine when namespace does not exist.
+  - [CLIENT-4009] Fixed where BatchGet with expression in a transaction could cause a panic.
+  - [CLIENT-3939] Fixed where `newBatchOperateNodeListIfcRetry` causes a panic.
+  - [CLIENT-3964] Fixed Failing `must Register a UDF` when running against AES 6.4.0 and older.
+  - [CLIENT-4067] Fixed issues due to support privilege / permission code expansion due to data masking feature.
+  - [CLIENT-4132] Fixed where DropIndex hangs indefinitely when called in parallel with CreateIndex call.
+
+- **Improvements**
+  - [CLIENT-4035] Allow pkiAuth users to change passwords for users who are using passwords.
+  - [CLIENT-3955] Added server version validation before tests are ran.
+  - [CLIENT-3898] Enable sc namespace in git action for both single and multi-node setup.
+  - [CLIENT-4083] Added sleepMultiplier to be part of dynamic config.
+  - [CLIENT-3968] Changes to improve performance regression with detailed metrics in hot path.
+  - [CLIENT-4155] Invalid binNames on selectByPath and modifyByPath return parameter error.
+  
+- **New Features**
+  - [CLIENT-3749] Added Path Expressions.
+
 ## December 3 2025: v8.5.0
 
-  **Fixes**
-    - [CLIENT-3937] Fix typos in comments across multiple files.
-    - [CLIENT-3896] Update BatchPolicy.AllowPartialResults docs.
-    - [CLIENT-3891] TaskId not being properly assigned during Background Query.
-    - [CLIENT-3925] Avoid sending previous errors when cluster is complete.
-    - [CLIENT-3936] Make RegisterUDF backward compatible with older Aerospike server versions.
+- **Fixes**
+  - [CLIENT-3937] Fix typos in comments across multiple files.
+  - [CLIENT-3896] Update BatchPolicy.AllowPartialResults docs.
+  - [CLIENT-3891] TaskId not being properly assigned during Background Query.
+  - [CLIENT-3925] Avoid sending previous errors when cluster is complete.
+  - [CLIENT-3936] Make RegisterUDF backward compatible with older Aerospike server versions.
 
 ## November 14 2025: v8.4.2
 
-  **Fixes**
-    - [CLIENT_3894] Setting user-agent allows a closed connection to return for tend.
+- **Fixes**
+  - [CLIENT_3894] Setting user-agent allows a closed connection to return for tend.
 
 ## November 4 2025: v8.4.1
 
-  **Fixes**
-    - [CLIENT-3821] Fixed issue where `panic: runtime error: invalid memory address` could occur after calling `usingTendConn(...)`.
+- **Fixes**
+  - [CLIENT-3821] Fixed issue where `panic: runtime error: invalid memory address` could occur after calling `usingTendConn(...)`.
 
 ## October 20 2025: v8.4.0
 
-  **Improvements**
-    - [CLIENT-3435] Update Go client to support FIPS.
+- **Improvements**
+  - [CLIENT-3435] Update Go client to support FIPS.
 
-  **Fixes**
-    - [CLIENT-3821] Fixed issue where `Network Error from EOF` could occur after server migrations.
-    - [CLIENT-3810] Fixed issue where nil pointer panic occurs on errToAerospikeErr.
-    - [CLIENT-3796] Fixed issue where background queries for all records applied only partially.
-    - [CLIENT-3744] Added server version check before sending the user-agent-set command.
-    - [CLIENT-2418] Skipped orphan seeds without peers when other seeds have peers.
-    - [CLIENT-3120] Replaced existing cluster node when a new peer shares the same node name but a different IP address.
-    - [CLIENT-3546] Resolved inconsistencies between clients when reflecting configuration changes.
-    - [CLIENT-3023] Fixed inability to repeat background queries using the same statement.
-    - [CLIENT-3021] Ensured Statement.BinNames is empty for QueryExecute operations.
+- **Fixes**
+  - [CLIENT-3821] Fixed issue where `Network Error from EOF` could occur after server migrations.
+  - [CLIENT-3810] Fixed issue where nil pointer panic occurs on errToAerospikeErr.
+  - [CLIENT-3796] Fixed issue where background queries for all records applied only partially.
+  - [CLIENT-3744] Added server version check before sending the user-agent-set command.
+  - [CLIENT-2418] Skipped orphan seeds without peers when other seeds have peers.
+  - [CLIENT-3120] Replaced existing cluster node when a new peer shares the same node name but a different IP address.
+  - [CLIENT-3546] Resolved inconsistencies between clients when reflecting configuration changes.
+  - [CLIENT-3023] Fixed inability to repeat background queries using the same statement.
+  - [CLIENT-3021] Ensured Statement.BinNames is empty for QueryExecute operations.
 
 ## August 29 2025: v8.3.0
 
@@ -419,7 +532,6 @@ This is a major update. Please test your code thoroughly before using in product
 - **Fixes**
   - [CLIENT-2318] Fixes an issue where Expression in `BatchPolicy` takes precedence rather than `BatchDeletePolicy` in `BatchDelete`.
 
-
 ## November 1 2023: v6.14.1
 
   Hotfix.
@@ -430,13 +542,11 @@ This is a major update. Please test your code thoroughly before using in product
     Caching of the operation is faulty and causes race conditions when used concurrently.
     This commit removes the caching which included a useless allocation and rarely, if ever, had any practical influence on performance.
 
-
 ## August 2023: v6.14.0
 
 - **New Features**
 
   - Adds support for the AerospikeProxy and DBAAS service.
-
 
 ## July 28 2023: v6.13.0
 
@@ -458,7 +568,6 @@ This is a major update. Please test your code thoroughly before using in product
   - [CLIENT-2312] Remove support for old-style queries.
   - [CLIENT-2265] Increase the required Go version to 1.17 to be able to compile a dependency which itself was updated due to security issues.
 
-
 - **Fixes**
 
   - Removes race condition from the client, resolves #399.
@@ -466,7 +575,6 @@ This is a major update. Please test your code thoroughly before using in product
   - Assign DefaultInfoPolicy on Client initialization.
   - Fixed panics in Read Command Reflection API. (Github #402) thanks to [Yegor Myskin](https://github.com/un000)
   - [CLIENT-2283] Set correct return types in list/map read expressions.
-
 
 ## March 20 2023: v6.12.0
 
@@ -1696,7 +1804,7 @@ Minor fix release.
 
 - **Improvements**
 
-  - Corrects typos in the code. PR #142, thanks to [Muyiwa Olurin ](https://github.com/muyiwaolurin)
+  - Corrects typos in the code. PR #142, thanks to [Muyiwa Olurin](https://github.com/muyiwaolurin)
   - Use the tend connection for `RequestInfo` commands.
 
 - **Fixes**
@@ -2177,7 +2285,7 @@ NOTICE: All LDTs on server other than LLIST have been deprecated, and will be re
 
   - Fixed a bug regarding setting TaskIds on the client.
 
-- ** Other Changes **
+- **Other Changes**
 
   - Removed deprecated `ReplaceRoles()` method.
 

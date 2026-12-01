@@ -265,8 +265,8 @@ var _ = gg.Describe("Expression Filters", func() {
 					"bin2": fmt.Sprintf("%d", ii),
 					"bin3": float64(ii) / 3,
 					"bin4": []byte(fmt.Sprintf("blob%d", ii)),
-					"bin5": []interface{}{"a", "b", ii},
-					"bin6": map[string]interface{}{"a": "test", "b": ii},
+					"bin5": []any{"a", "b", ii},
+					"bin6": map[string]any{"a": "test", "b": ii},
 				}
 				client.Delete(wpolicy, key)
 				client.Put(wpolicy, key, ibin)
@@ -964,7 +964,7 @@ var _ = gg.Describe("Expression Filters", func() {
 			gm.Expect(err).ToNot(gm.HaveOccurred())
 		})
 
-		assertBinEqual := func(key *as.Key, r as.BinMap, binName string, expected interface{}) {
+		assertBinEqual := func(key *as.Key, r as.BinMap, binName string, expected any) {
 			_, err := client.Get(nil, key)
 			gm.Expect(err).ToNot(gm.HaveOccurred())
 			gm.Expect(r[binName]).To(gm.Equal(expected))
@@ -985,6 +985,79 @@ var _ = gg.Describe("Expression Filters", func() {
 				gm.Expect(err).ToNot(gm.HaveOccurred())
 				assertBinEqual(params.key, r.Bins, params.bin, params.expected)
 			}
+		})
+	})
+
+	// CLIENT-5116: ExpFromAEL frames AEL source text for the server to compile,
+	// so these specs exercise the round trip rather than any client-side parsing.
+	_ = gg.Context("AEL Expressions", gg.Ordered, func() {
+		const keyCount = 10
+
+		aelSet := randString(50)
+		var key *as.Key
+
+		gg.BeforeAll(func() {
+			if serverIsOlderThan("8.2.0") {
+				gg.Skip("AEL expressions require a server with EXP_AEL_COMPILE (v8.2.0+)")
+			}
+
+			for ii := 0; ii < keyCount; ii++ {
+				k, err := as.NewKey(ns, aelSet, ii)
+				gm.Expect(err).ToNot(gm.HaveOccurred())
+
+				err = client.Put(wpolicy, k, as.BinMap{"n": ii})
+				gm.Expect(err).ToNot(gm.HaveOccurred())
+
+				if ii == 1 {
+					key = k
+				}
+			}
+		})
+
+		gg.It("must pass a record through a matching AEL filter", func() {
+			exp, err := as.ExpFromAEL("$.n + 1 == 2")
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+
+			policy := as.NewPolicy()
+			policy.FilterExpression = exp
+
+			rec, err := client.Get(policy, key)
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+			gm.Expect(rec.Bins["n"]).To(gm.Equal(1))
+		})
+
+		gg.It("must filter out a record on a non-matching AEL filter", func() {
+			exp, err := as.ExpFromAEL("$.n + 1 == 3")
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+
+			policy := as.NewPolicy()
+			policy.FilterExpression = exp
+
+			_, err = client.Get(policy, key)
+			gm.Expect(err.Matches(ast.FILTERED_OUT)).To(gm.BeTrue())
+		})
+
+		gg.It("must filter a query result set", func() {
+			exp, err := as.ExpFromAEL("$.n % 2 == 0")
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+
+			policy := as.NewQueryPolicy()
+			policy.FilterExpression = exp
+
+			rs, err := client.Query(policy, as.NewStatement(ns, aelSet))
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+			gm.Expect(countResults(rs)).To(gm.Equal(keyCount / 2))
+		})
+
+		gg.It("must surface a server error for invalid AEL", func() {
+			exp, err := as.ExpFromAEL("garbage @#$")
+			gm.Expect(err).ToNot(gm.HaveOccurred())
+
+			policy := as.NewPolicy()
+			policy.FilterExpression = exp
+
+			_, err = client.Get(policy, key)
+			gm.Expect(err.Matches(ast.PARAMETER_ERROR)).To(gm.BeTrue())
 		})
 	})
 }) // Describe

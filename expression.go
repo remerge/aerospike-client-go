@@ -16,6 +16,8 @@ package aerospike
 
 import (
 	"encoding/base64"
+	"fmt"
+	"reflect"
 
 	"github.com/aerospike/aerospike-client-go/v8/types"
 	ParticleType "github.com/aerospike/aerospike-client-go/v8/types/particle_type"
@@ -27,6 +29,14 @@ import (
 type ExpressionArgument interface {
 	pack(BufferEx) (int, Error)
 }
+
+type LoopVarPart uint
+
+var (
+	MAP_KEY LoopVarPart = 0
+	VALUE   LoopVarPart = 1
+	INDEX   LoopVarPart = 2
+)
 
 // ExpType defines the expression's data type.
 type ExpType uint
@@ -108,11 +118,20 @@ var (
 	expOpKEY           expOp = 80
 	expOpBIN           expOp = 81
 	expOpBIN_TYPE      expOp = 82
+	expOpTO_STRING     expOp = 99
+	expOpIN_LIST       expOp = 9
+	expOpRESULT_REMOVE expOp = 100
+	expOpMAP_KEYS      expOp = 101
+	expOpMAP_VALUES    expOp = 102
+	expVarBuiltIn      expOp = 122
 	expOpCond          expOp = 123
 	expOpVar           expOp = 124
 	expOpLet           expOp = 125
 	expOpQUOTED        expOp = 126
 	expOpCALL          expOp = 127
+	// expOpAELCompile carries AEL source text for the server to compile.
+	// Mirrors EXP_AEL_COMPILE in the server's exp_wire.h.
+	expOpAELCompile expOp = 128
 )
 
 const _MODIFY = 0x40
@@ -231,6 +250,169 @@ func (fe *Expression) packExpression(
 	return size, nil
 }
 
+// packCDTModifyList packs a CDT modify list expression
+// Format: [opType(0xfe), context_array, params_array, <reserved>]
+func packCDTModifyList(buf BufferEx, modList expCdtModifyList) (int, Error) {
+	size := 0
+	var sz int
+	var err Error
+
+	// Extract components: [ExpCdtSelect, cdtContextList, flag, modifyExp, ...]
+	var opTypeVal Value
+	var ctxList cdtContextList
+	var params []any
+
+	for _, item := range modList {
+		switch v := item.(type) {
+		case Value:
+			if opTypeVal == nil {
+				opTypeVal = v // First Value is opType (ExpCdtSelect)
+			} else if flag, ok := v.(IntegerValue); ok && len(params) == 0 {
+				if err = validateModifyFlag(int64(flag)); err != nil {
+					return size, err
+				}
+				params = append(params, IntegerValue(int64(flag)|int64(modifyApplyFlag)))
+			} else {
+				params = append(params, v) // Other Values are params
+			}
+		case cdtContextList:
+			if v != nil {
+				ctxList = v
+			}
+		case *Expression:
+			params = append(params, v)
+		default:
+			panic(fmt.Sprintf("Value `%v` is not acceptable in expCdtModifyList", item))
+		}
+	}
+
+	// Pack outer array with 4 elements: [opType, context_array, params_array, <reserved>]
+	sz, err = packArrayBegin(buf, 4)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	// Pack opType (0xfe for modify)
+	sz, err = packAInt64(buf, 0xfe)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	// Pack context array
+	sz, err = packArrayBegin(buf, len(ctxList)*2)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	for _, c := range ctxList {
+		sz, err = c.pack(buf)
+		if err != nil {
+			return size, err
+		}
+		size += sz
+	}
+
+	// Pack each parameter using packObject (same as packIfCDTModify)
+	for _, p := range params {
+		switch v := p.(type) {
+		// Case where parameter is a expression
+		case *Expression:
+			sz, err = v.pack(buf)
+			if err != nil {
+				return size, err
+			}
+		case Value:
+			sz, err = packObject(buf, v, false)
+			if err != nil {
+				return size, err
+			}
+		default:
+			// Should never happen since we are already checking the type of the parameter before
+			panic(fmt.Sprintf("Value `%v` is not acceptable in expCdtModifyList", p))
+		}
+		size += sz
+	}
+
+	return size, nil
+}
+
+// packCDTSelectList packs a CDT select list expression
+// Format: [opType(0xfe), context_array, flag]
+func packCDTSelectList(buf BufferEx, selList expCdtSelectList) (int, Error) {
+	size := 0
+	var sz int
+	var err Error
+
+	// Extract components: [ExpCdtSelect, cdtContextList, flag]
+	var opTypeVal Value
+	var ctxList cdtContextList
+	var flag Value
+
+	for _, item := range selList {
+		switch v := item.(type) {
+		case Value:
+			if opTypeVal == nil {
+				opTypeVal = v // First Value is opType (ExpCdtSelect)
+			} else {
+				flag = v // Second Value is flag
+			}
+		case cdtContextList:
+			if v != nil {
+				ctxList = v
+			}
+		default:
+			panic(fmt.Sprintf("Value `%v` is not acceptable in expCdtSelectList", item))
+		}
+	}
+
+	if f, ok := flag.(IntegerValue); ok {
+		if err = validateSelectFlag(int64(f)); err != nil {
+			return size, err
+		}
+	}
+
+	// Pack outer array with 3 elements: [opType, context_array, flag]
+	sz, err = packArrayBegin(buf, 3)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	// Pack opType (0xfe for select)
+	sz, err = packAInt64(buf, 0xfe)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	// Pack context array
+	sz, err = packArrayBegin(buf, len(ctxList)*2)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	for _, c := range ctxList {
+		sz, err = c.pack(buf)
+		if err != nil {
+			return size, err
+		}
+		size += sz
+	}
+
+	// Pack flag
+	sz, err = flag.pack(buf)
+	if err != nil {
+		return size, err
+	}
+	size += sz
+
+	return size, nil
+}
+
 func (fe *Expression) packCommand(cmd *expOp, buf BufferEx) (int, Error) {
 	size := 0
 
@@ -290,12 +472,31 @@ func (fe *Expression) packCommand(cmd *expOp, buf BufferEx) (int, Error) {
 			return size, err
 		}
 		size += sz
+		skipArgs := false
 		// Encoding the Arguments
 		if args := fe.arguments; len(args) > 0 {
 			argLen := 0
 			for _, arg := range args {
 				// First match to estimate the Size and write the Context
 				switch v := arg.(type) {
+				case expCdtModifyList:
+					skipArgs = true
+					sz, err = packCDTModifyList(buf, v)
+					if err != nil {
+						return size, err
+					}
+					size += sz
+					// Don't count container in argLen, it's handled separately
+					continue
+				case expCdtSelectList:
+					skipArgs = true
+					sz, err = packCDTSelectList(buf, v)
+					if err != nil {
+						return size, err
+					}
+					size += sz
+					// Don't count container in argLen, it's handled separately
+					continue
 				case Value, *Expression:
 					argLen++
 				case cdtContextList:
@@ -306,7 +507,7 @@ func (fe *Expression) packCommand(cmd *expOp, buf BufferEx) (int, Error) {
 						}
 						size += sz
 
-						sz, err = packAInt64(buf, 0xff)
+						sz, err = packAInt64(buf, int64(*cdtOperationContextEVAL))
 						if err != nil {
 							return size, err
 						}
@@ -330,27 +531,32 @@ func (fe *Expression) packCommand(cmd *expOp, buf BufferEx) (int, Error) {
 					panic("Value `%v` is not acceptable in Expression Filters as an argument")
 				}
 			}
-			sz, err = packArrayBegin(buf, argLen)
-			if err != nil {
-				return size, err
-			}
-			size += sz
-			// Second match to write the real values
-			for _, arg := range args {
-				switch val := arg.(type) {
-				case Value:
-					sz, err = val.pack(buf)
-					if err != nil {
-						return size, err
+
+			if !skipArgs {
+				// Pack the arguments
+				sz, err = packArrayBegin(buf, argLen)
+				if err != nil {
+					return size, err
+				}
+				size += sz
+
+				// Pack the arguments
+				for _, arg := range args {
+					switch val := arg.(type) {
+					case Value:
+						sz, err = val.pack(buf)
+						if err != nil {
+							return size, err
+						}
+						size += sz
+					case *Expression:
+						sz, err = val.pack(buf)
+						if err != nil {
+							return size, err
+						}
+						size += sz
+					default:
 					}
-					size += sz
-				case *Expression:
-					sz, err = val.pack(buf)
-					if err != nil {
-						return size, err
-					}
-					size += sz
-				default:
 				}
 			}
 		} else {
@@ -413,6 +619,46 @@ func (fe *Expression) packCommand(cmd *expOp, buf BufferEx) (int, Error) {
 			return size, err
 		}
 		size += sz
+	case &expVarBuiltIn:
+		sz, err := packArrayBegin(buf, 3)
+		if err != nil {
+			return size, err
+		}
+		size += sz
+		sz, err = packAInt64(buf, int64(*cmd))
+		if err != nil {
+			return size, err
+		}
+		size += sz
+		sz, err = packAInt64(buf, int64(*fe.module))
+		if err != nil {
+			return size, err
+		}
+		size += sz
+		sz, err = fe.val.pack(buf)
+		if err != nil {
+			return size, err
+		}
+		size += sz
+	case &expOpTO_STRING:
+		// Dedicated TO_STRING opcode: [99, bin]. Replaces the obsolete
+		// CALL_REPR (module 4) shape that the server rejected with PARAMETER.
+		// Mirrors aerospike-client-c CLIENT-5164 (PR #228).
+		sz, err := packArrayBegin(buf, 2)
+		if err != nil {
+			return size, err
+		}
+		size += sz
+		sz, err = packAInt64(buf, int64(*cmd))
+		if err != nil {
+			return size, err
+		}
+		size += sz
+		sz, err = fe.bin.pack(buf)
+		if err != nil {
+			return size, err
+		}
+		size += sz
 	default:
 		// Packing logic for all other Ops
 		if value := fe.val; value != nil {
@@ -463,6 +709,19 @@ func (fe *Expression) size() (int, Error) {
 }
 
 func (fe *Expression) pack(buf BufferEx) (int, Error) {
+	// Mark the buffer so any map value literal packed anywhere inside this
+	// expression goes out in canonical key order, as required by servers with
+	// AER-6930 (8.1.2+). The flag rides on the buffer (no allocation) and is
+	// cleared on return so sibling command writes keep the order-free fast
+	// path. A nil buf is a size-estimation pass and stays unmarked; size does
+	// not depend on key order.
+	if buf != nil {
+		if c, ok := buf.(canonicalPacker); ok && !c.canonicalKeysOrdered() {
+			c.setCanonicalKeys(true)
+			defer c.setCanonicalKeys(false)
+		}
+	}
+
 	if len(fe.bytes) > 0 {
 		if buf != nil {
 			return buf.Write(fe.bytes)
@@ -484,13 +743,13 @@ func (fe *Expression) Base64() (string, Error) {
 
 	sz, err := fe.size()
 	if err != nil {
-		panic(err)
+		return "", err
 	}
 
 	buf := newBuffer(sz)
 	_, err = fe.pack(buf)
 	if err != nil {
-		panic(err)
+		return "", err
 	}
 
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
@@ -507,6 +766,41 @@ func ExpFromBase64(str string) (*Expression, Error) {
 	return &Expression{bytes: b[:n]}, nil
 }
 
+// ExpFromAEL creates a filter expression from AEL (Aerospike Expression Language)
+// source text for the server to compile and evaluate. The client does no parsing
+// or validation: the text is framed and sent as-is, and the server rejects invalid
+// AEL with PARAMETER_ERROR, detailing the parser message and the 1-based line and
+// column of the first error.
+//
+// The result is a complete, standalone filter expression. The server accepts the
+// AEL opcode only as the top level of the payload, so assign it directly to a
+// policy's FilterExpression and never nest it inside ExpAnd, ExpOr, ExpNot or any
+// other expression.
+//
+// Requires a server that supports EXP_AEL_COMPILE (v8.2.0+); older servers reject
+// the payload. The text must not be empty.
+func ExpFromAEL(text string) (*Expression, Error) {
+	n := len(text)
+	if n == 0 {
+		return nil, newError(types.PARAMETER_ERROR, "AEL source text must not be empty")
+	}
+
+	// [EXP_AEL_COMPILE, bin(text)]: fixarray(2), then uint8 opcode. The source
+	// goes out as a msgpack bin, not a str; the server reads it with
+	// msgpack_get_bin and rejects any other type.
+	b := []byte{0x92, 0xcc, byte(expOpAELCompile)}
+	switch {
+	case n < 1<<8:
+		b = append(b, 0xc4, byte(n))
+	case n < 1<<16:
+		b = append(b, 0xc5, byte(n>>8), byte(n))
+	default:
+		b = append(b, 0xc6, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	}
+
+	return &Expression{bytes: append(b, text...)}, nil
+}
+
 // ExpKey creates a record key expression of specified type.
 func ExpKey(expType ExpType) *Expression {
 	return newFilterExpression(
@@ -516,6 +810,195 @@ func ExpKey(expType ExpType) *Expression {
 		nil,
 		nil,
 		nil,
+	)
+}
+
+// ExpLoopVarString creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpBoolLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeBOOL,
+		nil,
+	)
+}
+
+// ExpStringLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpStringLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeSTRING,
+		nil,
+	)
+}
+
+// ExpIntLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpIntLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeINT,
+		nil,
+	)
+}
+
+// ExpFloatLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpFloatLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeFLOAT,
+		nil,
+	)
+}
+
+// ExpListLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpListLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeLIST,
+		nil,
+	)
+}
+
+// ExpMapLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpMapLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeMAP,
+		nil,
+	)
+}
+
+// ExpLoopVarMap creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpBlobLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeBLOB,
+		nil,
+	)
+}
+
+// ExpNilLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpNilLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeNIL,
+		nil,
+	)
+}
+
+// ExpGeoJSONLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpGeoJSONLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeGEO,
+		nil,
+	)
+}
+
+// ExpHLLLoopVar creates a loop variable expression for the specified part.
+// This function is used in conjunction with list/map iteration expressions.
+// Requires server version 8.1.1+.
+func ExpHLLLoopVar(part LoopVarPart) *Expression {
+	return newFilterExpression(
+		&expVarBuiltIn,
+		NewIntegerValue(int(part)),
+		nil,
+		nil,
+		&ExpTypeHLL,
+		nil,
+	)
+}
+
+// ExpRemoveResult creates a result remove expression.
+// Requires server version 8.1.1+.
+func ExpRemoveResult() *Expression {
+	return newFilterExpression(
+		&expOpRESULT_REMOVE,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+}
+
+// ExpInList creates an expression that checks if a value is contained in a list.
+func ExpInList(value *Expression, list *Expression) *Expression {
+	return newFilterExpression(
+		&expOpIN_LIST,
+		nil,
+		nil,
+		nil,
+		nil,
+		[]*Expression{value, list},
+	)
+}
+
+// ExpMapKeys creates an expression that extracts all keys from a map as a list.
+func ExpMapKeys(mapExp *Expression) *Expression {
+	return newFilterExpression(
+		&expOpMAP_KEYS,
+		nil,
+		nil,
+		nil,
+		nil,
+		[]*Expression{mapExp},
+	)
+}
+
+// ExpMapValues creates an expression that extracts all values from a map as a list.
+func ExpMapValues(mapExp *Expression) *Expression {
+	return newFilterExpression(
+		&expOpMAP_VALUES,
+		nil,
+		nil,
+		nil,
+		nil,
+		[]*Expression{mapExp},
 	)
 }
 
@@ -742,6 +1225,11 @@ func ExpDigestModulo(modulo int64) *Expression {
 }
 
 // ExpRegexCompare creates a function like regular expression string operation.
+//
+// Deprecated: ExpRegexCompare has been deprecated since 8.8.0. Use [ExpStringRegexCompare] or [ExpStringRegexCompareWithFlags]
+// instead. This legacy comparison uses POSIX regex and is not Unicode/DBCS-aware;
+// the string-package equivalent uses ICU regex and provides consistent Unicode
+// handling across the string ops.
 func ExpRegexCompare(regex string, flags ExpRegexFlags, bin *Expression) *Expression {
 	iflags := int64(flags)
 	return newFilterExpression(
@@ -816,7 +1304,7 @@ func ExpValueArrayVal(val ValueArray) *Expression {
 }
 
 // ExpListValueVal creates a List bin Value
-func ExpListValueVal(val ...interface{}) *Expression {
+func ExpListValueVal(val ...any) *Expression {
 	return newFilterExpression(
 		&expOpQUOTED,
 		NewListValue(val),
@@ -1424,5 +1912,81 @@ func ExpUnknown() *Expression {
 		module:    nil,
 		exps:      nil,
 		arguments: nil,
+	}
+}
+
+func newExpression(e any) *Expression {
+	if e == nil {
+		return ExpNilValue()
+	}
+
+	switch v := e.(type) {
+	case *Expression:
+		return v
+	case bool:
+		return ExpBoolVal(v)
+	case int:
+		return ExpIntVal(int64(v))
+	case int8:
+		return ExpIntVal(int64(v))
+	case int16:
+		return ExpIntVal(int64(v))
+	case int32:
+		return ExpIntVal(int64(v))
+	case int64:
+		return ExpIntVal(v)
+	case uint:
+		return ExpIntVal(int64(v))
+	case uint8:
+		return ExpIntVal(int64(v))
+	case uint16:
+		return ExpIntVal(int64(v))
+	case uint32:
+		return ExpIntVal(int64(v))
+	case uint64:
+		return ExpIntVal(int64(v))
+	case float32:
+		return ExpFloatVal(float64(v))
+	case float64:
+		return ExpFloatVal(v)
+	case string:
+		return ExpStringVal(v)
+	case []byte:
+		return ExpBlobVal(v)
+	case []any:
+		// Check if this might be a command array
+		if len(v) > 0 && isNumberType(v[0]) {
+			// This might be a command array, pack as ExpBytes
+			packer := newPacker()
+			_, err := packObject(packer, e, false)
+			if err != nil {
+				panic(err)
+			}
+			return &Expression{bytes: packer.Bytes()}
+		}
+		return ExpListValueVal(v)
+	case map[string]any:
+		return newFilterExpression(nil, JsonValue(v), nil, nil, nil, nil)
+	case map[any]any:
+		return ExpMapVal(MapValue(v))
+	default:
+		// For unknown types, wrap as ExpBytes
+		packer := newPacker()
+		_, err := packObject(packer, e, false)
+		if err != nil {
+			panic(newError(types.TYPE_NOT_SUPPORTED, fmt.Sprintf("Expression type '%v' (%s) not supported: %v", e, reflect.TypeOf(e).String(), err)))
+		}
+		return &Expression{bytes: packer.Bytes()}
+	}
+}
+
+func isNumberType(v any) bool {
+	switch v.(type) {
+	case int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return true
+	default:
+		return false
 	}
 }

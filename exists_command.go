@@ -57,7 +57,7 @@ func (cmd *existsCommand) parseResult(ifc command, conn *Connection) Error {
 	// Aggregate metrics
 	metricsEnabled := cmd.node.cluster.metricsEnabled.Load()
 	if metricsEnabled {
-		cmd.node.stats.updateOrInsert(ifc, rp.resultCode)
+		cmd.node.stats.updateOrInsert(cmd.getNamespace(), cmd.getNamespaces(), ifc.commandType(), rp.resultCode)
 	}
 
 	switch rp.resultCode {
@@ -67,9 +67,9 @@ func (cmd *existsCommand) parseResult(ifc command, conn *Connection) Error {
 		cmd.exists = false
 	case types.FILTERED_OUT:
 		cmd.exists = true
-		return ErrFilteredOut.err()
+		return newServerError(types.FILTERED_OUT, rp.serverMessage, rp.serverSubcode, rp.expTrace)
 	default:
-		return newError(rp.resultCode)
+		return newServerError(rp.resultCode, rp.serverMessage, rp.serverSubcode, rp.expTrace)
 	}
 
 	return nil

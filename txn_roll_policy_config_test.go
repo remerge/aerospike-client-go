@@ -16,9 +16,11 @@ package aerospike
 
 import (
 	"sync/atomic"
+	"testing"
 	"time"
 
 	dynconfig "github.com/aerospike/aerospike-client-go/v8/config"
+	"github.com/aerospike/aerospike-client-go/v8/types"
 	gg "github.com/onsi/ginkgo/v2"
 	gm "github.com/onsi/gomega"
 )
@@ -47,6 +49,10 @@ var _ = gg.Describe("ApplyConfigToTxnRollPolicy", func() {
 							}(),
 							SleepBetweenRetries: func() *int {
 								d := 1
+								return &d
+							}(),
+							SleepMultiplier: func() *float64 {
+								d := 1.5
 								return &d
 							}(),
 							SocketTimeout: func() *int {
@@ -87,6 +93,7 @@ var _ = gg.Describe("ApplyConfigToTxnRollPolicy", func() {
 			gm.Expect(policy.ReadModeSC).To(gm.Equal(ReadModeSCSession))
 			gm.Expect(policy.ReplicaPolicy).To(gm.Equal(MASTER))
 			gm.Expect(policy.SleepBetweenRetries).To(gm.Equal(1 * time.Second))
+			gm.Expect(policy.SleepMultiplier).To(gm.Equal(1.0))
 			gm.Expect(policy.SocketTimeout).To(gm.Equal(3 * time.Second))
 			gm.Expect(policy.TotalTimeout).To(gm.Equal(10 * time.Second))
 			gm.Expect(policy.MaxRetries).To(gm.Equal(5))
@@ -103,6 +110,7 @@ var _ = gg.Describe("ApplyConfigToTxnRollPolicy", func() {
 			gm.Expect(updatedPolicy.TotalTimeout).To(gm.Equal(15 * time.Millisecond))
 			gm.Expect(updatedPolicy.SocketTimeout).To(gm.Equal(3 * time.Millisecond))
 			gm.Expect(updatedPolicy.SleepBetweenRetries).To(gm.Equal(1 * time.Millisecond))
+			gm.Expect(updatedPolicy.SleepMultiplier).To(gm.Equal(1.5))
 			gm.Expect(updatedPolicy.MaxRetries).To(gm.Equal(5))
 			gm.Expect(updatedPolicy.SendKey).To(gm.BeFalse())
 		})
@@ -187,3 +195,52 @@ var _ = gg.Describe("ApplyConfigToTxnRollPolicy", func() {
 		})
 	})
 })
+
+func TestAbortBlockedAfterCommitFailedState(t *testing.T) {
+	txn := NewTxn()
+	txn.markCommitFailed()
+
+	if txn.State() != TxnStateCommitFailed {
+		t.Fatalf("expected COMMIT_FAILED state, got %v", txn.State())
+	}
+
+	err := txn.VerifyCommand()
+	if err == nil || !err.Matches(types.COMMON_ERROR) {
+		t.Fatalf("VerifyCommand should reject non-OPEN txn, got %v", err)
+	}
+
+	clnt := &Client{}
+	status, err := clnt.Abort(txn)
+	if err == nil {
+		t.Fatal("Abort should fail after commit failure")
+	}
+	if !err.Matches(types.TXN_FAILED) {
+		t.Fatalf("expected TXN_FAILED, got %v", err)
+	}
+	if status != AbortStatusCommitFailed {
+		t.Fatalf("expected AbortStatusCommitFailed, got %v", status)
+	}
+}
+
+func TestMarkCommitFailedPreservesTerminalStates(t *testing.T) {
+	tests := []struct {
+		name  string
+		state TxnState
+		want  TxnState
+	}{
+		{"aborted stays aborted", TxnStateAborted, TxnStateAborted},
+		{"committed stays committed", TxnStateCommitted, TxnStateCommitted},
+		{"verified becomes commit failed", TxnStateVerified, TxnStateCommitFailed},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			txn := NewTxn()
+			txn.SetState(tc.state)
+			txn.markCommitFailed()
+			if txn.State() != tc.want {
+				t.Fatalf("markCommitFailed() with initial %v: got %v, want %v", tc.state, txn.State(), tc.want)
+			}
+		})
+	}
+}

@@ -95,7 +95,7 @@ func (cmd *batchTxnRollCommand) parseRecordResults(ifc command, receiveSize int)
 		// Aggregate metrics
 		metricsEnabled := cmd.node.cluster.metricsEnabled.Load()
 		if metricsEnabled {
-			cmd.node.stats.updateOrInsert(ifc, resultCode)
+			cmd.node.stats.updateOrInsert(cmd.getNamespace(), cmd.getNamespaces(), cmd.commandType(), resultCode)
 		}
 
 		// The only valid server return codes are "ok" and "not found" and "filtered out".
@@ -187,8 +187,8 @@ func (cmd *batchTxnRollCommand) inDoubt() {
 		return
 	}
 
-	for index := range cmd.batch.offsets {
-		record := cmd.records[index]
+	for _, offset := range cmd.batch.offsets {
+		record := cmd.records[offset]
 
 		if record.ResultCode == types.NO_RESPONSE {
 			record.InDoubt = true
@@ -205,7 +205,11 @@ func (cmd *batchTxnRollCommand) executeSingle(client *Client) Error {
 }
 
 func (cmd *batchTxnRollCommand) Execute() Error {
-	return cmd.execute(cmd)
+	err := cmd.execute(cmd)
+	if err != nil {
+		cmd.setInDoubt(cmd)
+	}
+	return err
 }
 
 func (cmd *batchTxnRollCommand) generateBatchNodes(cluster *Cluster) ([]*batchNode, Error) {

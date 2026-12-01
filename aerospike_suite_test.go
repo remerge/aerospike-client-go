@@ -64,6 +64,17 @@ var (
 	dbHosts      []*as.Host
 )
 
+// newSuiteBatchPolicy returns batch policy timeouts used by the integration test suite.
+func newSuiteBatchPolicy() *as.BatchPolicy {
+	batchPolicy := as.NewBatchPolicy()
+	batchPolicy.TotalTimeout = 15 * time.Second
+	batchPolicy.SocketTimeout = 5 * time.Second
+	if client != nil && as.ConfiguredAsStrongConsistency(client, *namespace) {
+		batchPolicy.ReadModeSC = as.ReadModeSCLinearize
+	}
+	return batchPolicy
+}
+
 func initTestVars() {
 	var buf bytes.Buffer
 	var err error
@@ -117,43 +128,47 @@ func initTestVars() {
 
 	printConnectedNodes(client)
 
-	defaultBatchPolicy := as.NewBatchPolicy()
-	defaultBatchPolicy.TotalTimeout = 15 * time.Second
-	defaultBatchPolicy.SocketTimeout = 5 * time.Second
+	defaultBatchPolicy := newSuiteBatchPolicy()
 	defaultWritePolicy := as.NewWritePolicy(0, 0)
 	defaultWritePolicy.TotalTimeout = 15 * time.Second
 	defaultWritePolicy.SocketTimeout = 5 * time.Second
+	isSCMode := as.ConfiguredAsStrongConsistency(client, *namespace)
 	defaultScanPolicy := as.NewScanPolicy()
 	defaultScanPolicy.TotalTimeout = 15 * time.Second
 	defaultScanPolicy.SocketTimeout = 5 * time.Second
 	defaultQueryPolicy := as.NewQueryPolicy()
 	defaultQueryPolicy.TotalTimeout = 15 * time.Second
 	defaultQueryPolicy.SocketTimeout = 5 * time.Second
+	if isSCMode {
+		defaultScanPolicy.ReadModeSC = as.ReadModeSCLinearize
+		defaultQueryPolicy.ReadModeSC = as.ReadModeSCLinearize
+	}
 	defaultAdminPolicy := as.NewAdminPolicy()
 	defaultAdminPolicy.Timeout = 15 * time.Second
 	defaultInfoPolicy := as.NewInfoPolicy()
 	defaultInfoPolicy.Timeout = 15 * time.Second
 
 	client.SetDefaultBatchPolicy(defaultBatchPolicy)
-	client.SetDefaultBatchPolicy(defaultBatchPolicy)
-	client.SetDefaultWritePolicy(defaultWritePolicy)
 	client.SetDefaultWritePolicy(defaultWritePolicy)
 	client.SetDefaultScanPolicy(defaultScanPolicy)
-	client.SetDefaultScanPolicy(defaultScanPolicy)
-	client.SetDefaultQueryPolicy(defaultQueryPolicy)
 	client.SetDefaultQueryPolicy(defaultQueryPolicy)
 	client.SetDefaultAdminPolicy(defaultAdminPolicy)
 	client.SetDefaultInfoPolicy(defaultInfoPolicy)
 
+	p := client.GetDefaultPolicy()
+	if isSCMode {
+		p.ReadModeSC = as.ReadModeSCLinearize
+	}
 	// set default policies
 	if *useReplicas {
-		p := client.GetDefaultPolicy()
 		p.ReplicaPolicy = as.MASTER_PROLES
-		client.SetDefaultPolicy(p)
 	}
+	client.SetDefaultPolicy(p)
 
 	// make sure the metrics code runs in all tests
 	client.EnableMetrics(nil)
+	log.Println("Client default policy for ReadModeSC:", client.DefaultPolicy.ReadModeSC)
+
 }
 
 func printConnectedNodes(client *as.Client) {
@@ -183,15 +198,15 @@ func isEnterpriseEdition() bool {
 	node := client.GetNodes()[0]
 	serverVersion := node.GetServerVersion()
 	serverCommand := types.Ternary(
-		serverVersion.IsGreaterOrEqual(version.ServerVersion_8_1), 
-		"release", 
+		serverVersion.IsGreaterOrEqual(version.ServerVersion_8_1),
+		"release",
 		"edition")
 	infoMap, err := node.RequestInfo(as.NewInfoPolicy(), serverCommand)
 	if err != nil {
 		log.Fatal("Failed to connect to aerospike: err:", err)
 	}
 
-	return strings.Contains(infoMap["edition"], "Enterprise")
+	return strings.Contains(infoMap[serverCommand], "Enterprise")
 }
 
 func securityEnabled() bool {
