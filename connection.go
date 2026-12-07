@@ -345,10 +345,17 @@ func (ctn *Connection) readReplyRemainder() (int64, bool) {
 	if version != _CL_MSG_VERSION || size > int64(MaxBufferSize) {
 		return 0, false
 	}
-	if msgType == _AS_MSG_TYPE && size < int64(_MSG_REMAINING_HEADER_SIZE) {
+
+	var minSize int64
+	switch msgType {
+	case _AS_MSG_TYPE:
+		minSize = int64(_MSG_REMAINING_HEADER_SIZE)
+	case _AS_MSG_TYPE_COMPRESSED:
+		minSize = 8
+	default:
 		return 0, false
 	}
-	if msgType != _AS_MSG_TYPE && msgType != _AS_MSG_TYPE_COMPRESSED {
+	if size < minSize {
 		return 0, false
 	}
 
