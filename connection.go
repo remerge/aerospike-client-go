@@ -322,7 +322,7 @@ func (ctn *Connection) Read(buf []byte, length int) (total int, aerr Error) {
 	return total, aerr
 }
 
-func (ctn *Connection) unreadReplyBytes() (int64, bool) {
+func (ctn *Connection) readReplyRemainder() (int64, bool) {
 	if ctn.expectedReceived > 0 {
 		remaining := ctn.expectedReceived - ctn.totalReceived
 		return remaining, remaining >= 0
@@ -332,16 +332,23 @@ func (ctn *Connection) unreadReplyBytes() (int64, bool) {
 		return 0, false
 	}
 
-	header := make([]byte, 8)
-	if _, err := io.ReadFull(ctn.conn, header); err != nil {
+	var header [8]byte
+	_, err := io.ReadFull(ctn.conn, header[:])
+	if err != nil {
 		return 0, false
 	}
 
-	proto := Buffer.BytesToInt64(header, 0)
+	proto := Buffer.BytesToInt64(header[:], 0)
 	version := (proto >> 56) & 0xff
 	msgType := (proto >> 48) & 0xff
 	size := proto & 0xFFFFFFFFFFFF
-	if version != _CL_MSG_VERSION || (msgType != _AS_MSG_TYPE && msgType != _AS_MSG_TYPE_COMPRESSED) || size > int64(MaxBufferSize) {
+	if version != _CL_MSG_VERSION || size > int64(MaxBufferSize) {
+		return 0, false
+	}
+	if msgType == _AS_MSG_TYPE && size < int64(_MSG_REMAINING_HEADER_SIZE) {
+		return 0, false
+	}
+	if msgType != _AS_MSG_TYPE && msgType != _AS_MSG_TYPE_COMPRESSED {
 		return 0, false
 	}
 

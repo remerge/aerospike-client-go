@@ -79,12 +79,13 @@ func (cmd *singleCommand) salvageConn(timeoutDelay time.Duration, conn *Connecti
 		return
 	}
 
-	if err := conn.conn.SetDeadline(time.Now().Add(timeoutDelay)); err != nil {
+	err := conn.conn.SetDeadline(time.Now().Add(timeoutDelay))
+	if err != nil {
 		conn.Close()
 		return
 	}
 
-	remaining, ok := conn.unreadReplyBytes()
+	remaining, ok := conn.readReplyRemainder()
 	if !ok {
 		conn.Close()
 		return
