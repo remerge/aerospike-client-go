@@ -245,6 +245,28 @@ var _ = gg.Describe("Connection salvage after a timeout", func() {
 		}
 	}
 
+	batchPolicy := func(base *as.BasePolicy) *as.BatchPolicy {
+		p := as.NewBatchPolicy()
+		p.BasePolicy = *base
+		return p
+	}
+
+	expectOwnBatchRecords := func(timeoutDelay time.Duration) {
+		recs, err := pclient.BatchGet(batchPolicy(readPolicy(timeoutDelay)), keys[1:])
+		gm.Expect(err).ToNot(gm.HaveOccurred())
+		for i, rec := range recs {
+			gm.Expect(rec).ToNot(gm.BeNil())
+			gm.Expect(rec.Bins["idx"]).To(gm.Equal(i+1), "batch read %d returned the record of another command", i+1)
+		}
+	}
+
+	timeOutBatchRead := func(policy *as.BasePolicy) {
+		_, err := pclient.BatchGet(batchPolicy(policy), keys[:3])
+		gm.Expect(err).To(gm.HaveOccurred())
+		gm.Expect(err.Matches(ast.TIMEOUT)).To(gm.BeTrue(), err.Error())
+		gm.Eventually(proxy.held.Load).Should(gm.BeTrue())
+	}
+
 	timeOutRead := func(policy *as.BasePolicy) {
 		_, err := pclient.Get(policy, keys[0])
 		gm.Expect(err).To(gm.HaveOccurred())
@@ -392,6 +414,74 @@ var _ = gg.Describe("Connection salvage after a timeout", func() {
 		proxy.releaseHeld()
 
 		expectOwnRecords(0)
+		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
+	})
+
+	gg.It("must salvage a connection whose batch read timed out before the reply arrived", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(0)
+		timeOutBatchRead(timeoutPolicy(3*time.Second, 0))
+		proxy.releaseHeld()
+
+		gm.Eventually(recovered, 2*time.Second).Should(gm.Equal(before + 1))
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+
+		expectOwnBatchRecords(3 * time.Second)
+		expectOwnRecords(3 * time.Second)
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+	})
+
+	gg.It("must salvage a connection whose batch read timed out inside the reply", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(8)
+		timeOutBatchRead(timeoutPolicy(3*time.Second, 0))
+		proxy.releaseHeld()
+
+		gm.Eventually(recovered, 2*time.Second).Should(gm.Equal(before + 1))
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+
+		expectOwnBatchRecords(3 * time.Second)
+		expectOwnRecords(3 * time.Second)
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+	})
+
+	gg.It("must close, not pool, a connection whose batch read timed out inside a reply header", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(4)
+		timeOutBatchRead(timeoutPolicy(2*time.Second, 0))
+		proxy.releaseHeld()
+
+		gm.Eventually(isClosed(closed), 2*time.Second).Should(gm.BeTrue())
+		expectOwnBatchRecords(2 * time.Second)
+		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
+	})
+
+	gg.It("must close the connection when the batch reply does not finish before the drain deadline", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(0)
+		timeOutBatchRead(timeoutPolicy(300*time.Millisecond, 0))
+
+		gm.Eventually(isClosed(closed), 2*time.Second).Should(gm.BeTrue())
+		proxy.releaseHeld()
+
+		expectOwnBatchRecords(300 * time.Millisecond)
+		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
+	})
+
+	gg.It("must close the connection without salvaging a batch read when TimeoutDelay is 0", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(0)
+		timeOutBatchRead(timeoutPolicy(0, 0))
+
+		gm.Eventually(isClosed(closed), 2*time.Second).Should(gm.BeTrue())
+		proxy.releaseHeld()
+
+		expectOwnBatchRecords(0)
 		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
 	})
 })

@@ -16,6 +16,7 @@ package aerospike
 
 import (
 	"iter"
+	"time"
 )
 
 type batcher interface {
@@ -184,4 +185,26 @@ func (cmd *batchCommand) getNamespaces() iter.Seq2[string, uint64] {
 
 func (cmd *batchCommand) getNamespace() *string {
 	return &cmd.namespace
+}
+
+func (cmd *batchCommand) salvageConn(timeoutDelay time.Duration, conn *Connection, node *Node) {
+	if conn == nil || !conn.IsConnected() {
+		return
+	}
+
+	err := conn.conn.SetDeadline(time.Now().Add(timeoutDelay))
+	if err != nil {
+		conn.Close()
+		return
+	}
+
+	if !conn.drainBatchReply() {
+		conn.Close()
+		return
+	}
+
+	conn.refresh()
+	node.PutConnection(conn)
+
+	applyConnectionRecoveredMetrics(node)
 }

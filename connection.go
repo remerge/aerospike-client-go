@@ -83,6 +83,9 @@ type Connection struct {
 	// value of totalReceived once the current response is fully read; 0 if unknown
 	expectedReceived int64
 	requestSent      bool
+	// values of totalReceived where the batch reply message being read starts and ends; end is negative if it is compressed
+	batchMessageStart int64
+	batchMessageEnd   int64
 
 	// histogram to adjust the buff size to optimal value over time
 	buffHist             *histogram.Log2
@@ -362,6 +365,93 @@ func (ctn *Connection) readReplyRemainder() (int64, bool) {
 	return size, true
 }
 
+func (ctn *Connection) drainBatchReply() bool {
+	if !ctn.requestSent || ctn.batchMessageEnd < 0 {
+		return false
+	}
+
+	switch {
+	case ctn.totalReceived == ctn.batchMessageStart:
+	case ctn.batchMessageEnd > ctn.batchMessageStart && ctn.totalReceived <= ctn.batchMessageEnd:
+		remaining := ctn.batchMessageEnd - ctn.totalReceived
+		n, err := io.CopyN(io.Discard, ctn.conn, remaining)
+		if err != nil || n != remaining {
+			return false
+		}
+	default:
+		return false
+	}
+
+	for {
+		last, ok := ctn.readBatchMessage()
+		if !ok {
+			return false
+		}
+		if last {
+			return true
+		}
+	}
+}
+
+func (ctn *Connection) readBatchMessage() (last bool, ok bool) {
+	var header [8]byte
+	_, err := io.ReadFull(ctn.conn, header[:])
+	if err != nil {
+		return false, false
+	}
+
+	proto := Buffer.BytesToInt64(header[:], 0)
+	version := (proto >> 56) & 0xff
+	msgType := (proto >> 48) & 0xff
+	size := proto & 0xFFFFFFFFFFFF
+	if version != _CL_MSG_VERSION || msgType != _AS_MSG_TYPE || size > int64(MaxBufferSize) {
+		return false, false
+	}
+
+	body := buffPool.Get(int(size))
+	defer buffPool.Put(body)
+	body = body[:size]
+
+	_, err = io.ReadFull(ctn.conn, body)
+	if err != nil {
+		return false, false
+	}
+
+	return batchMessageEndsReply(body)
+}
+
+func batchMessageEndsReply(body []byte) (last bool, ok bool) {
+	offset := 0
+	for offset < len(body) {
+		if len(body)-offset < int(_MSG_REMAINING_HEADER_SIZE) {
+			return false, false
+		}
+
+		info3 := int(body[offset+3])
+		fieldCount := int(Buffer.BytesToUint16(body, offset+18))
+		opCount := int(Buffer.BytesToUint16(body, offset+20))
+		offset += int(_MSG_REMAINING_HEADER_SIZE)
+
+		for i := 0; i < fieldCount+opCount; i++ {
+			if len(body)-offset < 4 {
+				return false, false
+			}
+			length := int(Buffer.BytesToUint32(body, offset))
+			offset += 4
+			if length > len(body)-offset {
+				return false, false
+			}
+			offset += length
+		}
+
+		if info3&_INFO3_LAST != 0 {
+			return offset == len(body), offset == len(body)
+		}
+	}
+
+	return false, true
+}
+
 // IsConnected returns true if the connection is not closed yet.
 func (ctn *Connection) IsConnected() bool {
 	return ctn.conn != nil
@@ -581,6 +671,8 @@ func (ctn *Connection) refresh() {
 	ctn.totalReceived = 0
 	ctn.expectedReceived = 0
 	ctn.requestSent = false
+	ctn.batchMessageStart = 0
+	ctn.batchMessageEnd = 0
 	now := time.Now()
 	ctn.idleDeadline = now.Add(ctn.idleTimeout)
 	if ctn.inflater != nil {
