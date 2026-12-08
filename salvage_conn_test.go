@@ -302,10 +302,24 @@ var _ = gg.Describe("Connection salvage after a timeout", func() {
 		proxy.close()
 	})
 
-	gg.It("must close, not pool, a connection whose read timed out before the response header arrived", func() {
+	gg.It("must salvage a connection whose read timed out before the response header arrived", func() {
 		before := recovered()
 
 		closed := proxy.holdNext(0)
+		timeOutRead(timeoutPolicy(3*time.Second, 1))
+		proxy.releaseHeld()
+
+		gm.Eventually(recovered, 2*time.Second).Should(gm.Equal(before + 1))
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+
+		expectOwnRecords(3 * time.Second)
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+	})
+
+	gg.It("must close, not pool, a connection whose read timed out inside the response header", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(4)
 		timeOutRead(timeoutPolicy(2*time.Second, 0))
 		proxy.releaseHeld()
 		time.Sleep(300 * time.Millisecond)
@@ -313,6 +327,19 @@ var _ = gg.Describe("Connection salvage after a timeout", func() {
 		expectOwnRecords(2 * time.Second)
 
 		gm.Eventually(isClosed(closed), 2*time.Second).Should(gm.BeTrue())
+		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
+	})
+
+	gg.It("must close the connection when the response header does not arrive before the drain deadline", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(0)
+		timeOutRead(timeoutPolicy(300*time.Millisecond, 0))
+
+		gm.Eventually(isClosed(closed), 2*time.Second).Should(gm.BeTrue())
+		proxy.releaseHeld()
+
+		expectOwnRecords(300 * time.Millisecond)
 		gm.Consistently(recovered, 500*time.Millisecond).Should(gm.Equal(before))
 	})
 

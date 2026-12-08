@@ -29,6 +29,7 @@ import (
 	"github.com/aerospike/aerospike-client-go/v8/logger"
 	"github.com/aerospike/aerospike-client-go/v8/types"
 	"github.com/aerospike/aerospike-client-go/v8/types/histogram"
+	Buffer "github.com/aerospike/aerospike-client-go/v8/utils/buffer"
 )
 
 const _BUFF_ADJUST_INTERVAL = 5 * time.Second
@@ -81,6 +82,7 @@ type Connection struct {
 	totalReceived int64
 	// value of totalReceived once the current response is fully read; 0 if unknown
 	expectedReceived int64
+	requestSent      bool
 
 	// histogram to adjust the buff size to optimal value over time
 	buffHist             *histogram.Log2
@@ -248,12 +250,14 @@ func (ctn *Connection) Write(buf []byte) (total int, aerr Error) {
 	// Don't worry about the loop, timeout has been set elsewhere
 	if err = ctn.updateDeadline(); err == nil {
 		if total, err = ctn.conn.Write(buf); err == nil {
+			ctn.requestSent = true
 			return total, nil
 		}
 
 		// If all bytes are written, ignore any potential error
 		// The error will bubble up on the next network io if it matters.
 		if total == len(buf) {
+			ctn.requestSent = true
 			return total, nil
 		}
 	}
@@ -316,6 +320,39 @@ func (ctn *Connection) Read(buf []byte, length int) (total int, aerr Error) {
 	}
 
 	return total, aerr
+}
+
+func (ctn *Connection) readReplyRemainder() (int64, bool) {
+	if ctn.expectedReceived > 0 {
+		remaining := ctn.expectedReceived - ctn.totalReceived
+		return remaining, remaining >= 0
+	}
+
+	if !ctn.requestSent || ctn.totalReceived != 0 {
+		return 0, false
+	}
+
+	var header [8]byte
+	_, err := io.ReadFull(ctn.conn, header[:])
+	if err != nil {
+		return 0, false
+	}
+
+	proto := Buffer.BytesToInt64(header[:], 0)
+	version := (proto >> 56) & 0xff
+	msgType := (proto >> 48) & 0xff
+	size := proto & 0xFFFFFFFFFFFF
+	if version != _CL_MSG_VERSION || size > int64(MaxBufferSize) {
+		return 0, false
+	}
+	if msgType == _AS_MSG_TYPE && size < int64(_MSG_REMAINING_HEADER_SIZE) {
+		return 0, false
+	}
+	if msgType != _AS_MSG_TYPE && msgType != _AS_MSG_TYPE_COMPRESSED {
+		return 0, false
+	}
+
+	return size, true
 }
 
 // IsConnected returns true if the connection is not closed yet.
@@ -536,6 +573,7 @@ func (ctn *Connection) refresh() {
 	ctn.salvageConnection = false
 	ctn.totalReceived = 0
 	ctn.expectedReceived = 0
+	ctn.requestSent = false
 	now := time.Now()
 	ctn.idleDeadline = now.Add(ctn.idleTimeout)
 	if ctn.inflater != nil {

@@ -79,19 +79,19 @@ func (cmd *singleCommand) salvageConn(timeoutDelay time.Duration, conn *Connecti
 		return
 	}
 
-	// Only a connection drained to the end of a response of known length can be reused.
-	remaining := conn.expectedReceived - conn.totalReceived
-	if conn.expectedReceived <= 0 || remaining < 0 {
+	err := conn.conn.SetDeadline(time.Now().Add(timeoutDelay))
+	if err != nil {
+		conn.Close()
+		return
+	}
+
+	remaining, ok := conn.readReplyRemainder()
+	if !ok {
 		conn.Close()
 		return
 	}
 
 	if remaining > 0 {
-		if err := conn.conn.SetDeadline(time.Now().Add(timeoutDelay)); err != nil {
-			conn.Close()
-			return
-		}
-
 		if n, err := io.CopyN(io.Discard, conn.conn, remaining); err != nil || n != remaining {
 			conn.Close()
 			return
