@@ -447,6 +447,21 @@ var _ = gg.Describe("Connection salvage after a timeout", func() {
 		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
 	})
 
+	gg.It("must salvage a connection whose batch read timed out inside a record", func() {
+		before := recovered()
+
+		closed := proxy.holdNext(40)
+		timeOutBatchRead(timeoutPolicy(3*time.Second, 0))
+		proxy.releaseHeld()
+
+		gm.Eventually(recovered, 2*time.Second).Should(gm.Equal(before + 1))
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+
+		expectOwnBatchRecords(3 * time.Second)
+		expectOwnRecords(3 * time.Second)
+		gm.Expect(isClosed(closed)()).To(gm.BeFalse())
+	})
+
 	gg.It("must close, not pool, a connection whose batch read timed out inside a reply header", func() {
 		before := recovered()
 

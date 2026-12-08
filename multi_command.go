@@ -197,8 +197,9 @@ func (cmd *baseMultiCommand) parseResult(ifc command, conn *Connection) Error {
 			return newError(types.PARSE_ERROR, "Error setting up zlib inflater:", err.Error()).setNode(cmd.node)
 		}
 		cmd.bc.reset(8)
-		cmd.conn.batchMessageStart = cmd.conn.totalReceived
-		cmd.conn.batchMessageEnd = cmd.conn.totalReceived
+		if cmd.conn.batchMessageEnd >= 0 {
+			cmd.conn.batchMessageEnd = cmd.conn.totalReceived
+		}
 
 		// Read header.
 		if cmd.dataBuffer, err = cmd.bc.read(8); err != nil {
@@ -235,7 +236,9 @@ func (cmd *baseMultiCommand) parseResult(ifc command, conn *Connection) Error {
 		} else {
 			// getting un-compressed received size
 			cmd.receiveSize = int64(receiveSize)
-			cmd.conn.batchMessageEnd = cmd.conn.totalReceived + int64(receiveSize)
+			if cmd.conn.batchMessageEnd >= 0 {
+				cmd.conn.batchMessageEnd = cmd.conn.totalReceived + int64(receiveSize)
+			}
 		}
 
 		// Validate header to make sure we are at the beginning of a message

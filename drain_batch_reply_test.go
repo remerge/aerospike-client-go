@@ -7,19 +7,28 @@ import (
 	"testing"
 )
 
-func batchRecord(info3 byte, items ...[]byte) []byte {
-	header := make([]byte, _MSG_REMAINING_HEADER_SIZE)
-	header[0] = byte(_MSG_REMAINING_HEADER_SIZE)
-	header[3] = info3
-	binary.BigEndian.PutUint16(header[18:], uint16(len(items)))
-	record := header
+func batchItems(items [][]byte) []byte {
+	var out []byte
 	for _, item := range items {
 		length := make([]byte, 4)
 		binary.BigEndian.PutUint32(length, uint32(len(item)))
-		record = append(record, length...)
-		record = append(record, item...)
+		out = append(out, length...)
+		out = append(out, item...)
 	}
-	return record
+	return out
+}
+
+func batchRecordWithOps(info3 byte, fields, ops [][]byte) []byte {
+	header := make([]byte, _MSG_REMAINING_HEADER_SIZE)
+	header[0] = _MSG_REMAINING_HEADER_SIZE
+	header[3] = info3
+	binary.BigEndian.PutUint16(header[18:], uint16(len(fields)))
+	binary.BigEndian.PutUint16(header[20:], uint16(len(ops)))
+	return concat(header, batchItems(fields), batchItems(ops))
+}
+
+func batchRecord(info3 byte, fields ...[]byte) []byte {
+	return batchRecordWithOps(info3, fields, nil)
 }
 
 func batchMessage(records ...[]byte) []byte {
@@ -51,8 +60,12 @@ func TestDrainBatchReplyReadsUntilLastRecord(t *testing.T) {
 			batchMessage(batchRecord(byte(_INFO3_LAST))),
 		),
 		"last record after other records": batchMessage(batchRecord(0, []byte("key")), batchRecord(byte(_INFO3_LAST))),
-		"last record with fields":         batchMessage(batchRecord(byte(_INFO3_LAST), []byte("error detail"))),
-		"empty message before last":       concat(protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 0), batchMessage(batchRecord(byte(_INFO3_LAST)))),
+		"records with fields and ops": concat(
+			batchMessage(batchRecordWithOps(0, [][]byte{[]byte("key")}, [][]byte{[]byte("bin one"), []byte("bin two")})),
+			batchMessage(batchRecord(byte(_INFO3_LAST))),
+		),
+		"last record with fields":   batchMessage(batchRecord(byte(_INFO3_LAST), []byte("error detail"))),
+		"empty message before last": concat(protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 0), batchMessage(batchRecord(byte(_INFO3_LAST)))),
 	}
 	for name, reply := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -70,9 +83,8 @@ func TestDrainBatchReplyReadsUntilLastRecord(t *testing.T) {
 
 func TestDrainBatchReplySkipsRestOfPartlyReadMessage(t *testing.T) {
 	conn := pipeConnection(t, concat(bytes.Repeat([]byte{0xff}, 60), batchMessage(batchRecord(byte(_INFO3_LAST))), nextReply))
-	conn.batchMessageStart = 0
-	conn.batchMessageEnd = 100
-	conn.totalReceived = 40
+	conn.batchMessageEnd = 600
+	conn.totalReceived = 540
 
 	ok := conn.drainBatchReply()
 
@@ -84,6 +96,8 @@ func TestDrainBatchReplySkipsRestOfPartlyReadMessage(t *testing.T) {
 
 func TestDrainBatchReplyRejectsInvalidReplies(t *testing.T) {
 	last := batchRecord(byte(_INFO3_LAST))
+	wrongHeaderSize := batchRecord(byte(_INFO3_LAST))
+	wrongHeaderSize[0] = 20
 	overlongField := batchRecord(0, []byte("key"))
 	binary.BigEndian.PutUint32(overlongField[_MSG_REMAINING_HEADER_SIZE:], 100)
 	cases := map[string][]byte{
@@ -97,6 +111,8 @@ func TestDrainBatchReplyRejectsInvalidReplies(t *testing.T) {
 		"bytes after last record":   batchMessage(last, batchRecord(0)),
 		"truncated record header":   batchMessage(last[:10]),
 		"field longer than message": batchMessage(overlongField, last),
+		"wrong record header size":  batchMessage(wrongHeaderSize),
+		"op longer than message":    batchMessage(batchRecordWithOps(0, nil, [][]byte{[]byte("bin")})[:28]),
 	}
 	for name, reply := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -114,19 +130,18 @@ func TestDrainBatchReplyRejectsInvalidReplies(t *testing.T) {
 func TestDrainBatchReplyRejectsUnsalvageableState(t *testing.T) {
 	cases := map[string]struct {
 		requestSent bool
-		start, end  int64
+		end         int64
 		received    int64
 	}{
-		"request not sent":      {false, 0, 0, 0},
-		"partly read header":    {true, 0, 0, 4},
-		"compressed message":    {true, 0, -1, 0},
-		"read past message end": {true, 0, 100, 130},
+		"request not sent":      {false, 0, 0},
+		"partly read header":    {true, 500, 504},
+		"compressed message":    {true, -1, 0},
+		"read past message end": {true, 600, 630},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			conn := pipeConnection(t, batchMessage(batchRecord(byte(_INFO3_LAST))))
 			conn.requestSent = tc.requestSent
-			conn.batchMessageStart = tc.start
 			conn.batchMessageEnd = tc.end
 			conn.totalReceived = tc.received
 
