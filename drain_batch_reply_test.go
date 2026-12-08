@@ -64,7 +64,11 @@ func TestDrainBatchReplyReadsUntilLastRecord(t *testing.T) {
 			batchMessage(batchRecordWithOps(0, [][]byte{[]byte("key")}, [][]byte{[]byte("bin one"), []byte("bin two")})),
 			batchMessage(batchRecord(byte(_INFO3_LAST))),
 		),
-		"last record with fields":   batchMessage(batchRecord(byte(_INFO3_LAST), []byte("error detail"))),
+		"last record with fields": batchMessage(batchRecord(byte(_INFO3_LAST), []byte("error detail"))),
+		"op larger than the read buffer": concat(
+			batchMessage(batchRecordWithOps(0, nil, [][]byte{bytes.Repeat([]byte{7}, 10*1024)}), batchRecord(0, []byte("key"))),
+			batchMessage(batchRecord(byte(_INFO3_LAST))),
+		),
 		"empty message before last": concat(protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 0), batchMessage(batchRecord(byte(_INFO3_LAST)))),
 	}
 	for name, reply := range cases {
