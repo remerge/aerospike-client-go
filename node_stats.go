@@ -49,6 +49,8 @@ type nodeStats struct {
 	ConnectionsSuccessful iatomic.Int `json:"connections-successful"`
 	// Failed attempts to use a connection (includes all errors)
 	ConnectionsFailed iatomic.Int `json:"connections-failed"`
+	// Failed attempts to use a connection, by reason
+	ConnectionsFailedReasons connFailCounts `json:"connections-failed-reasons"`
 	// Connection Timeout errors
 	ConnectionsTimeoutErrors iatomic.Int `json:"connections-error-timeout"`
 	// Connection errors other than timeouts
@@ -225,6 +227,7 @@ func (ns *nodeStats) getAndReset() *nodeStats {
 		ConnectionsAttempts:      ns.ConnectionsAttempts.CloneAndSet(0),
 		ConnectionsSuccessful:    ns.ConnectionsSuccessful.CloneAndSet(0),
 		ConnectionsFailed:        ns.ConnectionsFailed.CloneAndSet(0),
+		ConnectionsFailedReasons: ns.ConnectionsFailedReasons.clone(true),
 		ConnectionsTimeoutErrors: ns.ConnectionsTimeoutErrors.CloneAndSet(0),
 		ConnectionsOtherErrors:   ns.ConnectionsOtherErrors.CloneAndSet(0),
 		CircuitBreakerHits:       ns.CircuitBreakerHits.CloneAndSet(0),
@@ -270,6 +273,7 @@ func (ns *nodeStats) clone() nodeStats {
 		ConnectionsAttempts:      ns.ConnectionsAttempts.Clone(),
 		ConnectionsSuccessful:    ns.ConnectionsSuccessful.Clone(),
 		ConnectionsFailed:        ns.ConnectionsFailed.Clone(),
+		ConnectionsFailedReasons: ns.ConnectionsFailedReasons.clone(false),
 		ConnectionsTimeoutErrors: ns.ConnectionsTimeoutErrors.Clone(),
 		ConnectionsOtherErrors:   ns.ConnectionsOtherErrors.Clone(),
 		CircuitBreakerHits:       ns.CircuitBreakerHits.Clone(),
@@ -423,6 +427,7 @@ func (ns *nodeStats) aggregate(newStats *nodeStats) {
 	ns.ConnectionsAttempts.AddAndGet(newStats.ConnectionsAttempts.Get())
 	ns.ConnectionsSuccessful.AddAndGet(newStats.ConnectionsSuccessful.Get())
 	ns.ConnectionsFailed.AddAndGet(newStats.ConnectionsFailed.Get())
+	ns.ConnectionsFailedReasons.add(&newStats.ConnectionsFailedReasons)
 	ns.ConnectionsTimeoutErrors.AddAndGet(newStats.ConnectionsTimeoutErrors.Get())
 	ns.ConnectionsOtherErrors.AddAndGet(newStats.ConnectionsOtherErrors.Get())
 	ns.CircuitBreakerHits.AddAndGet(newStats.CircuitBreakerHits.Get())
@@ -463,6 +468,7 @@ func (ns nodeStats) MarshalJSON() ([]byte, error) {
 		ConnectionsAttempts      int                                  `json:"connections-attempts"`
 		ConnectionsSuccessful    int                                  `json:"connections-successful"`
 		ConnectionsFailed        int                                  `json:"connections-failed"`
+		ConnectionsFailedReasons map[string]int                       `json:"connections-failed-reasons"`
 		ConnectionsTimeoutErrors int                                  `json:"connections-error-timeout"`
 		ConnectionsOtherErrors   int                                  `json:"connections-error-other"`
 		CircuitBreakerHits       int                                  `json:"circuit-breaker-hits"`
@@ -498,6 +504,7 @@ func (ns nodeStats) MarshalJSON() ([]byte, error) {
 		ns.ConnectionsAttempts.Get(),
 		ns.ConnectionsSuccessful.Get(),
 		ns.ConnectionsFailed.Get(),
+		ns.ConnectionsFailedReasons.toMap(),
 		ns.ConnectionsTimeoutErrors.Get(),
 		ns.ConnectionsOtherErrors.Get(),
 		ns.CircuitBreakerHits.Get(),
@@ -583,7 +590,8 @@ func (ns *nodeStats) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		ConnectionsAttempts      int `json:"connections-attempts"`
 		ConnectionsSuccessful    int `json:"connections-successful"`
-		ConnectionsFailed        int `json:"connections-failed"`
+		ConnectionsFailed        int            `json:"connections-failed"`
+		ConnectionsFailedReasons map[string]int `json:"connections-failed-reasons"`
 		ConnectionsTimeoutErrors int `json:"connections-error-timeout"`
 		ConnectionsOtherErrors   int `json:"connections-error-other"`
 		CircuitBreakerHits       int `json:"circuit-breaker-hits"`
@@ -625,6 +633,7 @@ func (ns *nodeStats) UnmarshalJSON(data []byte) error {
 	ns.ConnectionsAttempts.Set(aux.ConnectionsAttempts)
 	ns.ConnectionsSuccessful.Set(aux.ConnectionsSuccessful)
 	ns.ConnectionsFailed.Set(aux.ConnectionsFailed)
+	ns.ConnectionsFailedReasons.fromMap(aux.ConnectionsFailedReasons)
 	ns.ConnectionsTimeoutErrors.Set(aux.ConnectionsTimeoutErrors)
 	ns.ConnectionsOtherErrors.Set(aux.ConnectionsOtherErrors)
 	ns.CircuitBreakerHits.Set(aux.CircuitBreakerHits)
