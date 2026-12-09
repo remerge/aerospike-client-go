@@ -417,7 +417,7 @@ func (ctn *Connection) updateDeadline() Error {
 			if ctn.node != nil {
 				ctn.node.stats.ConnectionsTimeoutErrors.IncrementAndGet()
 			}
-			return newError(types.TIMEOUT)
+			return newError(types.TIMEOUT).setNode(ctn.node)
 		}
 		if ctn.socketTimeout <= 0 {
 			ctn.socketDeadline = ctn.deadline
