@@ -19,11 +19,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aerospike/aerospike-client-go/v8/logger"
@@ -135,22 +137,22 @@ func errToAerospikeErr(conn *Connection, err error) (aerr Error) {
 		return nil
 	}
 
-	if terr, ok := err.(net.Error); ok {
-		if terr.Timeout() {
-			if conn != nil {
-				if conn.node != nil {
-					conn.node.stats.ConnectionsTimeoutErrors.IncrementAndGet()
-				}
-				if errors.Is(terr, os.ErrDeadlineExceeded) {
-					conn.salvageConnection = true
-				}
+	if terr, ok := err.(net.Error); ok && terr.Timeout() {
+		if conn != nil {
+			if conn.node != nil {
+				conn.node.stats.ConnectionsTimeoutErrors.IncrementAndGet()
 			}
-			// If the connection is not salvageable, close it.
-			aerr = newErrorAndWrap(err, types.TIMEOUT)
-		} else {
-			aerr = newErrorAndWrap(err, types.NETWORK_ERROR)
+			if errors.Is(terr, os.ErrDeadlineExceeded) {
+				conn.salvageConnection = true
+			}
 		}
+		// If the connection is not salvageable, close it.
+		aerr = newErrorAndWrap(err, types.TIMEOUT)
 	} else {
+		if conn != nil && conn.node != nil {
+			conn.node.stats.ConnectionsOtherErrors.IncrementAndGet()
+		}
+		logOtherError(conn, err)
 		aerr = newErrorAndWrap(err, types.NETWORK_ERROR)
 	}
 
@@ -160,6 +162,22 @@ func errToAerospikeErr(conn *Connection, err error) (aerr Error) {
 	}
 
 	return aerr
+}
+
+var lastOtherErrorLog atomic.Int64
+
+func logOtherError(conn *Connection, err error) {
+	now := time.Now().UnixNano()
+	last := lastOtherErrorLog.Load()
+	if now-last < int64(time.Second) || !lastOtherErrorLog.CompareAndSwap(last, now) {
+		return
+	}
+
+	node := "unknown"
+	if conn != nil && conn.node != nil {
+		node = conn.node.String()
+	}
+	log.Printf("aerospike: connection error on node %s: %v", node, err)
 }
 
 // newConnection creates a connection on the network and returns the pointer
