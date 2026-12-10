@@ -135,7 +135,9 @@ func errToAerospikeErr(conn *Connection, err error) (aerr Error) {
 		return nil
 	}
 
-	if terr, ok := err.(net.Error); ok {
+	if ae, ok := err.(Error); ok {
+		aerr = ae
+	} else if terr, ok := err.(net.Error); ok {
 		if terr.Timeout() {
 			if conn != nil {
 				if conn.node != nil {
@@ -391,6 +393,7 @@ func (ctn *Connection) updateDeadline() Error {
 		}
 	} else {
 		if !ctn.deadline.IsZero() && now.After(ctn.deadline) {
+			ctn.salvageConnection = true
 			return newError(types.TIMEOUT)
 		}
 		if ctn.socketTimeout <= 0 {
