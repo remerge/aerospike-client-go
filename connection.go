@@ -266,7 +266,7 @@ func (ctn *Connection) Write(buf []byte) (total int, aerr Error) {
 
 	if ctn.node != nil {
 		ctn.node.incrErrorCount()
-		ctn.node.stats.ConnectionsFailed.IncrementAndGet()
+		ctn.node.stats.connectionFailed(timeoutOr(err, cfrWriteTimeout, cfrWriteError))
 	}
 
 	return total, aerr
@@ -311,7 +311,7 @@ func (ctn *Connection) Read(buf []byte, length int) (total int, aerr Error) {
 
 	if ctn.node != nil {
 		ctn.node.incrErrorCount()
-		ctn.node.stats.ConnectionsFailed.IncrementAndGet()
+		ctn.node.stats.connectionFailed(timeoutOr(err, cfrReadTimeout, cfrReadError))
 	}
 
 	// the line should happen before .Close()
@@ -412,7 +412,7 @@ func (ctn *Connection) updateDeadline() Error {
 
 	if err := ctn.conn.SetDeadline(ctn.socketDeadline); err != nil {
 		if ctn.node != nil {
-			ctn.node.stats.ConnectionsFailed.IncrementAndGet()
+			ctn.node.stats.connectionFailed(cfrSetDeadline)
 		}
 		return errToAerospikeErr(ctn, err)
 	}
@@ -501,7 +501,7 @@ func (ctn *Connection) login(policy *ClientPolicy, hashedPassword []byte, sessio
 
 		if err != nil {
 			if ctn.node != nil {
-				ctn.node.stats.ConnectionsFailed.IncrementAndGet()
+				ctn.node.stats.connectionFailed(cfrLogin)
 			}
 			// Socket not authenticated. Do not put back into pool.
 			ctn.Close()

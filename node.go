@@ -503,7 +503,7 @@ func (nd *Node) newConnection(overrideThreshold bool) (*Connection, Error) {
 	if err != nil {
 		nd.incrErrorCount()
 		nd.connectionCount.DecrementAndGet()
-		nd.stats.ConnectionsFailed.IncrementAndGet()
+		nd.stats.connectionFailed(cfrDial)
 		return nil, err
 	}
 	conn.node = nd
@@ -515,7 +515,7 @@ func (nd *Node) newConnection(overrideThreshold bool) (*Connection, Error) {
 		if networkError(err) {
 			nd.incrErrorCount()
 		}
-		nd.stats.ConnectionsFailed.IncrementAndGet()
+		nd.stats.connectionFailed(cfrLogin)
 
 		// Socket not authenticated. Do not put back into pool.
 		conn.Close()
@@ -586,7 +586,7 @@ func (nd *Node) getConnectionWithHint(totalTimeout, socketTimeout time.Duration,
 	}
 
 	if err = conn.setTimeout(totalTimeout, socketTimeout); err != nil {
-		nd.stats.ConnectionsFailed.IncrementAndGet()
+		nd.stats.connectionFailed(cfrSetTimeout)
 
 		// Do not put back into pool for other types of errors.
 		conn.Close()
