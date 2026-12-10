@@ -15,6 +15,7 @@
 package aerospike
 
 import (
+	"bufio"
 	"compress/zlib"
 	"crypto/tls"
 	"errors"
@@ -83,6 +84,7 @@ type Connection struct {
 	// value of totalReceived once the current response is fully read; 0 if unknown
 	expectedReceived int64
 	requestSent      bool
+	batchMessageEnd  int64
 
 	// histogram to adjust the buff size to optimal value over time
 	buffHist             *histogram.Log2
@@ -347,14 +349,97 @@ func (ctn *Connection) readReplyRemainder() (int64, bool) {
 	if version != _CL_MSG_VERSION || size > int64(MaxBufferSize) {
 		return 0, false
 	}
-	if msgType == _AS_MSG_TYPE && size < int64(_MSG_REMAINING_HEADER_SIZE) {
+
+	var minSize int64
+	switch msgType {
+	case _AS_MSG_TYPE:
+		minSize = int64(_MSG_REMAINING_HEADER_SIZE)
+	case _AS_MSG_TYPE_COMPRESSED:
+		minSize = 8
+	default:
 		return 0, false
 	}
-	if msgType != _AS_MSG_TYPE && msgType != _AS_MSG_TYPE_COMPRESSED {
+	if size < minSize {
 		return 0, false
 	}
 
 	return size, true
+}
+
+func (ctn *Connection) drainBatchReply() bool {
+	remaining := ctn.batchMessageEnd - ctn.totalReceived
+	if !ctn.requestSent || ctn.batchMessageEnd < 0 || remaining < 0 {
+		return false
+	}
+
+	n, err := io.CopyN(io.Discard, ctn.conn, remaining)
+	if err != nil || n != remaining {
+		return false
+	}
+
+	reader := bufio.NewReaderSize(nil, 4096)
+	for {
+		last, ok := ctn.readBatchMessage(reader)
+		if !ok {
+			return false
+		}
+		if last {
+			return true
+		}
+	}
+}
+
+func (ctn *Connection) readBatchMessage(reader *bufio.Reader) (last bool, ok bool) {
+	var header [8]byte
+	_, err := io.ReadFull(ctn.conn, header[:])
+	if err != nil {
+		return false, false
+	}
+
+	proto := Buffer.BytesToInt64(header[:], 0)
+	version := (proto >> 56) & 0xff
+	msgType := (proto >> 48) & 0xff
+	size := proto & 0xFFFFFFFFFFFF
+	if version != _CL_MSG_VERSION || msgType != _AS_MSG_TYPE || size > int64(MaxBufferSize) {
+		return false, false
+	}
+
+	reader.Reset(io.LimitReader(ctn.conn, size))
+	return batchMessageEndsReply(reader, size)
+}
+
+func batchMessageEndsReply(reader *bufio.Reader, size int64) (last bool, ok bool) {
+	var header [_MSG_REMAINING_HEADER_SIZE]byte
+	var length [4]byte
+	var read int64
+	for read < size {
+		_, err := io.ReadFull(reader, header[:])
+		if err != nil || header[0] != _MSG_REMAINING_HEADER_SIZE {
+			return false, false
+		}
+		read += int64(len(header))
+
+		items := int(Buffer.BytesToUint16(header[:], 18)) + int(Buffer.BytesToUint16(header[:], 20))
+		for range items {
+			_, err = io.ReadFull(reader, length[:])
+			if err != nil {
+				return false, false
+			}
+			itemSize := int(Buffer.BytesToUint32(length[:], 0))
+			_, err = reader.Discard(itemSize)
+			if err != nil {
+				return false, false
+			}
+			read += int64(len(length) + itemSize)
+		}
+
+		if int(header[3])&_INFO3_LAST != 0 {
+			ended := read == size
+			return ended, ended
+		}
+	}
+
+	return false, true
 }
 
 // IsConnected returns true if the connection is not closed yet.
@@ -577,6 +662,7 @@ func (ctn *Connection) refresh() {
 	ctn.totalReceived = 0
 	ctn.expectedReceived = 0
 	ctn.requestSent = false
+	ctn.batchMessageEnd = 0
 	now := time.Now()
 	ctn.idleDeadline = now.Add(ctn.idleTimeout)
 	if ctn.inflater != nil {

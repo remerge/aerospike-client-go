@@ -51,12 +51,13 @@ func TestReadReplyRemainderAcceptsValidHeaders(t *testing.T) {
 
 func TestReadReplyRemainderRejectsInvalidHeaders(t *testing.T) {
 	cases := map[string][]byte{
-		"wrong version":        protoHeader(1, _AS_MSG_TYPE, 100),
-		"unknown type":         protoHeader(_CL_MSG_VERSION, 1, 100),
-		"message under header": protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 21),
-		"oversize":             protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, int64(MaxBufferSize)+1),
-		"partial header":       protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 100)[:4],
-		"no reply":             {},
+		"wrong version":         protoHeader(1, _AS_MSG_TYPE, 100),
+		"unknown type":          protoHeader(_CL_MSG_VERSION, 1, 100),
+		"message under header":  protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 21),
+		"compressed under size": protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE_COMPRESSED, 7),
+		"oversize":              protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, int64(MaxBufferSize)+1),
+		"partial header":        protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 100)[:4],
+		"no reply":              {},
 	}
 	for name, reply := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -89,5 +90,26 @@ func TestReadReplyRemainderUsesKnownReplySize(t *testing.T) {
 
 	if !ok || remaining != 90 {
 		t.Fatalf("got (%d, %v), want (90, true)", remaining, ok)
+	}
+}
+
+func TestReadReplyRemainderRejectsPartlyReadReply(t *testing.T) {
+	conn := pipeConnection(t, protoHeader(_CL_MSG_VERSION, _AS_MSG_TYPE, 100))
+	conn.totalReceived = 4
+
+	_, ok := conn.readReplyRemainder()
+
+	if ok {
+		t.Fatal("got ok, want rejection")
+	}
+}
+
+func TestReadReplyRemainderRejectsOverreadReply(t *testing.T) {
+	conn := &Connection{expectedReceived: 40, totalReceived: 130}
+
+	_, ok := conn.readReplyRemainder()
+
+	if ok {
+		t.Fatal("got ok, want rejection")
 	}
 }
